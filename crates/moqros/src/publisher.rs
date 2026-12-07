@@ -213,6 +213,7 @@ impl ImagePublisher {
 			};
 			tracks.push(track(name, settings, Some(height))?);
 		}
+		broadcast.announce()?;
 		tracing::info!(
 			broadcast = name,
 			codec = %encoder.codec,
@@ -419,8 +420,8 @@ impl VideoTrack {
 		if frame.keyframe {
 			self.writer.start_group()?;
 		} else if self.writer.is_open() && !self.writer.fits(frame.data.len()) {
-			// moq-net would abort the group on this write. Close it and drop frames
-			// until the next keyframe opens a new one.
+			// The group is over moqros's budget, and a late joiner would miss its start. Close it
+			// and drop frames until the next keyframe opens a new one.
 			tracing::warn!(
 				broadcast = self.broadcast,
 				track = self.name,

@@ -28,14 +28,14 @@ pub(crate) struct BroadcastWriter {
 }
 
 impl BroadcastWriter {
-	/// Create and announce the broadcast `name`, with an empty catalog track.
+	/// Create the broadcast `name`, with an empty catalog track. Nobody sees it until
+	/// [`Self::announce`], so create its tracks first.
 	pub(crate) fn create(origin: &moq_net::origin::Producer, name: &str) -> Result<Self> {
 		let route = origin.route(name, moq_net::origin::RouteOptions::hidden()).moq()?;
 		let catalog = route
 			.broadcast()
 			.create_track(Catalog::DEFAULT_NAME, Catalog::default_track_info())
 			.ok_or_else(|| Error::Moq(format!("track {} already exists", Catalog::DEFAULT_NAME).into()))?;
-		route.announce().moq()?;
 		Ok(Self {
 			name: name.to_string(),
 			route,
@@ -43,6 +43,11 @@ impl BroadcastWriter {
 			created: Instant::now(),
 			last_catalog: None,
 		})
+	}
+
+	/// Make the broadcast visible to subscribers.
+	pub(crate) fn announce(&self) -> Result<()> {
+		self.route.announce().moq()
 	}
 
 	/// Broadcast name, relative to the relay URL.
@@ -325,10 +330,22 @@ impl GroupReader {
 		skip: bool,
 		route: RouteWatch,
 	) -> Result<Self> {
+		// The default joins at the live edge and drops a group as soon as a newer one starts. A
+		// reader that skips nothing keeps a superseded group until it has read the rest of it, for
+		// as long as the publisher keeps it.
+		let subscription = match skip {
+			true => moq_net::track::Subscription::default(),
+			false => moq_net::track::Subscription::default().with_ranges([moq_net::track::Range::from(
+				moq_net::track::Start::Live {
+					min: Some(Duration::ZERO),
+					max: None,
+				},
+			)]),
+		};
 		let track = broadcast
 			.track(track)
 			.moq()?
-			.subscribe(moq_net::track::Subscription::default())
+			.subscribe(subscription)
 			.await
 			.moq()?
 			.ordered();

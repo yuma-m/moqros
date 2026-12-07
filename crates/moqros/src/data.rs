@@ -96,7 +96,8 @@ pub struct DataPublisher {
 	settings: DataSettings,
 	/// The timeline of both [`DataPublisher::publish`] and [`DataPublisher::publish_at`].
 	clock: StreamClock,
-	/// What [`DataPublisher::publish`] measures send times from.
+	/// The monotonic clock [`DataPublisher::publish`] reads send times from; [`Self::clock`]
+	/// counts them from the first message.
 	created: Instant,
 	/// Which of [`DataPublisher::publish`] and [`DataPublisher::publish_at`] stamps this
 	/// broadcast, once the first message chose.
@@ -119,6 +120,7 @@ impl DataPublisher {
 			.with_max_age(Some(MAX_AGE));
 		let track = broadcast.create_track(DATA_TRACK, info)?;
 		broadcast.publish_catalog(&catalog)?;
+		broadcast.announce()?;
 		tracing::info!(
 			broadcast = name,
 			format = %settings.format,
@@ -228,7 +230,8 @@ enum Stamps {
 pub struct DataMessage {
 	/// Frame timestamp: relative to the start of the broadcast for messages published with
 	/// [`DataPublisher::publish_at`], otherwise the send time on the publisher's monotonic clock.
-	/// Only differences are meaningful.
+	/// Only differences are meaningful. Zero when the publisher sent no time (a peer older than
+	/// moq-lite-07).
 	pub timestamp: Duration,
 	/// When the message was captured, from [`DataPublisher::publish_at`] (in the publisher's
 	/// clock), or `None` if the publisher didn't say.
