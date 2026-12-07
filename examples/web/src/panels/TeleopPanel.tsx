@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { twist, useTeleopPublisher } from "../moq/useTeleopPublisher";
 import { Panel } from "./Panel";
 import { DEAD_ZONE, useGamepad } from "./useGamepad";
@@ -66,10 +66,11 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 	const gamepad = useGamepad(inUse);
 
 	const gamepadDriving = gamepad.linear !== 0 || gamepad.angular !== 0;
-	const linear =
-		(gamepadDriving ? gamepad.linear : (held.has("forward") ? 1 : 0) - (held.has("back") ? 1 : 0)) * maxLinear;
-	const angular =
-		(gamepadDriving ? gamepad.angular : (held.has("left") ? 1 : 0) - (held.has("right") ? 1 : 0)) * maxAngular;
+	// In [-1, 1], before scaling by the sliders.
+	const forward = gamepadDriving ? gamepad.linear : (held.has("forward") ? 1 : 0) - (held.has("back") ? 1 : 0);
+	const left = gamepadDriving ? gamepad.angular : (held.has("left") ? 1 : 0) - (held.has("right") ? 1 : 0);
+	const linear = forward * maxLinear;
+	const angular = left * maxAngular;
 	const moving = linear !== 0 || angular !== 0;
 
 	const publish = useRef(() => {});
@@ -128,16 +129,17 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 		};
 	}, [press, stop]);
 
-	const driving: Record<Direction, boolean> = {
-		forward: linear > 0,
-		back: linear < 0,
-		left: angular > 0,
-		right: angular < 0,
+	const levels: Record<Direction, number> = {
+		forward: Math.max(0, forward),
+		back: Math.max(0, -forward),
+		left: Math.max(0, left),
+		right: Math.max(0, -left),
 	};
 	const button = (direction: Direction, label: string) => (
 		<button
 			type="button"
-			className={driving[direction] ? "active" : undefined}
+			className={levels[direction] > 0 ? "active" : undefined}
+			style={{ "--level": levels[direction] } as CSSProperties}
 			onPointerDown={(event) => {
 				event.currentTarget.setPointerCapture(event.pointerId);
 				press(direction, true);
