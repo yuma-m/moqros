@@ -1,4 +1,4 @@
-import { type Broadcast, Signals } from "@moq/watch";
+import { type Broadcast, Clock, Signals } from "@moq/watch";
 import { useEffect, useRef, useState } from "react";
 import type { DataTrack } from "./classify";
 
@@ -48,7 +48,7 @@ export function useDataTrack(broadcast: Broadcast | undefined, data: DataTrack |
 		const effect = new Signals.Effect((effect) => {
 			const active = effect.get(broadcast.out.active);
 			if (!active) return;
-			const subscription = active.track(track).subscribe({ priority: 90 });
+			const subscription = active.track(track).subscribe({ ranges: [{ start: { live: { min: Clock.Duration.ZERO } }, priority: 90 }] });
 			effect.cleanup(() => subscription.close());
 			const reader = subscription.ordered();
 			update({ ended: false, error: undefined });

@@ -17,7 +17,7 @@ export function useBroadcast(name: string): Broadcast | undefined {
 			origin: connection.origin,
 			name: Net.Path.from(name),
 			enabled: true,
-			announced: true,
+			follow: true,
 			// moqros publishes a hang catalog without the ".hang" name suffix.
 			catalogFormat: "hang",
 		});

@@ -91,12 +91,12 @@ const REFUSAL_WINDOW: Duration = Duration::from_millis(500);
 /// publisher and subscriber made by [`connect_both`].
 #[derive(Clone)]
 pub struct Session {
-	connection: moq_tokio::Connection,
+	connecting: moq_tokio::Connecting,
 }
 
 impl Session {
-	pub(crate) fn new(connection: moq_tokio::Connection) -> Self {
-		Self { connection }
+	pub(crate) fn new(connecting: moq_tokio::Connecting) -> Self {
+		Self { connecting }
 	}
 
 	/// Wait until the first session with the relay is established.
@@ -106,10 +106,9 @@ impl Session {
 		// A relay accepts the transport before it asks its auth server about the session, so
 		// a refusal (e.g. `Unauthorized`) closes a session that already looked established.
 		// Watch the connection for a moment longer so that refusal is returned here.
-		// The returned handle is a clone; our handle keeps the dial alive.
-		let _ = self.connection.clone().established().await.connection()?;
+		let connection = self.connecting.clone().await.connection()?;
 		tokio::select! {
-			res = self.connection.closed() => {
+			res = connection.closed() => {
 				res.connection()?;
 				Err(Error::Connection("the connection closed right after it was established".into()))
 			}
@@ -119,7 +118,7 @@ impl Session {
 
 	/// Resolves when the connection gives up for good.
 	pub async fn closed(&self) -> Result<()> {
-		self.connection.closed().await.connection()
+		self.connecting.clone().await.connection()?.closed().await.connection()
 	}
 
 	/// Close the connection for every clone, without redialing.
@@ -128,7 +127,7 @@ impl Session {
 	/// exiting so the relay ends this session's broadcasts and subscriptions right away;
 	/// otherwise it holds them until the session times out.
 	pub async fn close(&self) -> Result<()> {
-		self.connection.clone().close().await.connection()
+		self.connecting.close().await.connection()
 	}
 }
 

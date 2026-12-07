@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use hang::catalog::PRIORITY;
-use hang::moq_net;
 
 use crate::catalog::{self, MoqrosSection, Rendition, VIDEO_TRACK};
 use crate::clock::StreamClock;
@@ -476,7 +475,7 @@ mod tests {
 			..Default::default()
 		});
 		let mut keyframes = 0;
-		for t in 0..u32::try_from(moq_net::group::MAX_GROUP_FRAMES).unwrap() + 100 {
+		for t in 0..u32::try_from(crate::track::MAX_GROUP_FRAMES).unwrap() + 100 {
 			publisher
 				.publish(&crate::codec::tests::test_pattern(16, 16, t))
 				.unwrap();
@@ -500,7 +499,7 @@ mod tests {
 			timestamp: Duration::from_millis(n * 33),
 			codec: Codec::Vp8,
 		};
-		let limit = moq_net::group::MAX_GROUP_FRAMES as u64;
+		let limit = crate::track::MAX_GROUP_FRAMES as u64;
 		for n in 0..limit + 10 {
 			let published = publisher.publish_encoded(&frame(n, n == 0)).unwrap();
 			assert_eq!(published.is_sent(), n < limit, "frame {n}");
@@ -539,7 +538,7 @@ mod tests {
 		let names: Vec<_> = publisher.tracks.iter().map(|track| track.name.as_str()).collect();
 		assert_eq!(names, ["video", "video_24p", "video_12p"]);
 
-		let broadcast = origin.consume().request_broadcast("camera").await.unwrap();
+		let broadcast = origin.consume().request("camera", None).await.unwrap();
 		let mut catalogs = Catalog::<()>::subscribe(&broadcast).await.unwrap();
 		let sizes = |catalog: &Catalog| -> Vec<(String, u32, u32, u64)> {
 			catalog
@@ -563,7 +562,7 @@ mod tests {
 			Published::Sent
 		);
 		// The first catalog already lists every rendition.
-		let catalog = catalogs.next().await.unwrap().unwrap();
+		let catalog = catalogs.next().await.unwrap().unwrap().value;
 		assert_eq!(
 			sizes(&catalog),
 			[
@@ -577,7 +576,7 @@ mod tests {
 		publisher
 			.publish(&crate::codec::tests::test_pattern(32, 24, 1))
 			.unwrap();
-		let catalog = catalogs.next().await.unwrap().unwrap();
+		let catalog = catalogs.next().await.unwrap().unwrap().value;
 		assert_eq!(catalog.video.renditions["video"].coded_height, Some(24));
 		let names: Vec<_> = catalog.video.renditions.keys().cloned().collect();
 		assert_eq!(names, ["video", "video_12p"]);

@@ -1,36 +1,47 @@
 //! MoQ plumbing shared by the image and data broadcasts: announcing a broadcast with its catalog,
-//! writing groups within moq-net's limits, and reading a track group after group.
+//! writing groups within moqros's limits, and reading a track group after group.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use hang::catalog::Catalog;
-use hang::moq_net;
+use moq_net::frame::Frame;
 use serde::Serialize;
 
 use crate::catalog::{MoqrosCatalog, MoqrosSection};
 use crate::error::Wrap;
 use crate::{Error, Result};
 
-/// One announced broadcast and its catalog track. Closes the broadcast when dropped.
+/// Most frames moqros writes into one group, before starting the next.
+pub(crate) const MAX_GROUP_FRAMES: usize = 8192;
+/// Most bytes moqros writes into one group, before starting the next.
+pub(crate) const MAX_GROUP_BYTES: u64 = 32 * 1024 * 1024;
+
+/// One announced broadcast and its catalog track. Withdraws the broadcast when dropped.
 pub(crate) struct BroadcastWriter {
 	name: String,
-	broadcast: moq_net::broadcast::Producer,
+	route: moq_net::origin::Route,
 	catalog: moq_net::track::Producer,
+	created: Instant,
+	/// Start of the last catalog group, in ms: each one must start later.
+	last_catalog: Option<u64>,
 }
 
 impl BroadcastWriter {
 	/// Create and announce the broadcast `name`, with an empty catalog track.
 	pub(crate) fn create(origin: &moq_net::origin::Producer, name: &str) -> Result<Self> {
-		let broadcast = origin.create_broadcast(name).moq()?;
-		broadcast.announce(Default::default()).moq()?;
-		let catalog = broadcast
+		let route = origin.route(name, moq_net::origin::RouteOptions::hidden()).moq()?;
+		let catalog = route
+			.broadcast()
 			.create_track(Catalog::DEFAULT_NAME, Catalog::default_track_info())
-			.moq()?;
+			.ok_or_else(|| Error::Moq(format!("track {} already exists", Catalog::DEFAULT_NAME).into()))?;
+		route.announce().moq()?;
 		Ok(Self {
 			name: name.to_string(),
-			broadcast,
+			route,
 			catalog,
+			created: Instant::now(),
+			last_catalog: None,
 		})
 	}
 
@@ -40,14 +51,24 @@ impl BroadcastWriter {
 	}
 
 	pub(crate) fn create_track(&self, name: &str, info: moq_net::track::Info) -> Result<moq_net::track::Producer> {
-		self.broadcast.create_track(name, info).moq()
+		self.route
+			.broadcast()
+			.create_track(name, info)
+			.ok_or_else(|| Error::Moq(format!("track {name} already exists").into()))
 	}
 
 	/// Replace the catalog subscribers see.
 	pub(crate) fn publish_catalog<E: Serialize>(&mut self, catalog: &Catalog<E>) -> Result<()> {
-		let mut group = self.catalog.append_group().moq()?;
-		group
-			.write_frame(moq_net::Timestamp::now(), catalog.to_json().hang()?)
+		let elapsed = u64::try_from(self.created.elapsed().as_millis()).unwrap_or(u64::MAX);
+		let start = match self.last_catalog {
+			Some(last) => elapsed.max(last + 1),
+			None => elapsed,
+		};
+		self.last_catalog = Some(start);
+		let timestamp = moq_net::Timestamp::from_millis(start).map_err(|_| Error::Timestamp)?;
+		let group = self
+			.catalog
+			.append_group(Frame::new(timestamp, catalog.to_json().hang()?))
 			.moq()?;
 		group.finish().moq()?;
 		Ok(())
@@ -56,16 +77,18 @@ impl BroadcastWriter {
 
 impl Drop for BroadcastWriter {
 	fn drop(&mut self) {
-		self.broadcast.close();
+		self.route.broadcast().close();
 	}
 }
 
-/// Writes frames into the groups of one track, keeping each group within moq-net's limits.
+/// Writes frames into the groups of one track, keeping each group within moqros's limits.
 /// Finishes the open group when dropped.
 pub(crate) struct GroupWriter {
 	track: moq_net::track::Producer,
 	group: Option<moq_net::group::Producer>,
-	/// What [`Self::group`] has used of moq-net's per-group limits.
+	/// Start a new group with the next frame, even if one is open.
+	new_group: bool,
+	/// What [`Self::group`] has used of the per-group limits.
 	budget: GroupBudget,
 }
 
@@ -74,28 +97,30 @@ impl GroupWriter {
 		Self {
 			track,
 			group: None,
+			new_group: false,
 			budget: GroupBudget::default(),
 		}
 	}
 
-	/// Finish the open group, if any, and start a new one.
+	/// Finish the open group, if any, and start a new one with the next frame.
 	pub(crate) fn start_group(&mut self) -> Result<()> {
 		self.finish_group()?;
-		self.group = Some(self.track.append_group().moq()?);
-		self.budget = GroupBudget::default();
+		self.new_group = true;
 		Ok(())
 	}
 
 	/// Finish the open group, if any.
 	pub(crate) fn finish_group(&mut self) -> Result<()> {
+		self.new_group = false;
 		if let Some(group) = self.group.take() {
 			group.finish().moq()?;
 		}
 		Ok(())
 	}
 
+	/// Whether a group is open, or starts with the next frame.
 	pub(crate) fn is_open(&self) -> bool {
-		self.group.is_some()
+		self.group.is_some() || self.new_group
 	}
 
 	/// Whether a frame with `payload` bytes still fits into the open group.
@@ -111,23 +136,33 @@ impl GroupWriter {
 	/// Write one frame into the open group, starting one if there is none.
 	pub(crate) fn write_frame(&mut self, timestamp: moq_net::Timestamp, payload: Bytes) -> Result<()> {
 		let size = payload.len();
-		self.group()?.write_frame(timestamp, payload).moq()?;
+		match self.group.as_mut() {
+			Some(group) => group.write_frame(Frame::new(timestamp, payload)).moq()?,
+			None => self.append_group(Frame::new(timestamp, payload))?,
+		}
 		self.budget.add(size);
 		Ok(())
 	}
 
 	/// Write one frame in the hang container into the open group, starting one if there is none.
 	pub(crate) fn write_container(&mut self, frame: &hang::container::Frame) -> Result<()> {
-		frame.write_to(self.group()?).hang()?;
+		match self.group.as_mut() {
+			Some(group) => frame.write_to(group).hang()?,
+			None => {
+				let mut buf = BytesMut::with_capacity(8 + frame.payload.len());
+				frame.encode(&mut buf).hang()?;
+				self.append_group(Frame::new(frame.timestamp, buf.freeze()))?;
+			}
+		}
 		self.budget.add(frame.payload.len());
 		Ok(())
 	}
 
-	fn group(&mut self) -> Result<&mut moq_net::group::Producer> {
-		if self.group.is_none() {
-			self.start_group()?;
-		}
-		Ok(self.group.as_mut().expect("group started above"))
+	fn append_group(&mut self, frame: Frame) -> Result<()> {
+		self.new_group = false;
+		self.group = Some(self.track.append_group(frame).moq()?);
+		self.budget = GroupBudget::default();
+		Ok(())
 	}
 
 	/// Frames written to the open group.
@@ -143,8 +178,9 @@ impl Drop for GroupWriter {
 	}
 }
 
-/// How much of moq-net's per-group limits a group has used, so writers can start a new
-/// group before a write would abort the current one.
+/// How much of the per-group limits a group has used, so writers start a new group in time.
+/// moq-net itself takes any size, but sheds a large group's oldest frames, and a reader joining
+/// such a group misses its start.
 #[derive(Debug, Default)]
 struct GroupBudget {
 	frames: usize,
@@ -156,8 +192,7 @@ impl GroupBudget {
 	const OVERHEAD: u64 = 8;
 
 	fn fits(&self, payload: usize) -> bool {
-		self.frames < moq_net::group::MAX_GROUP_FRAMES
-			&& self.bytes + payload as u64 + Self::OVERHEAD <= moq_net::group::MAX_CACHE_BYTES
+		self.frames < MAX_GROUP_FRAMES && self.bytes + payload as u64 + Self::OVERHEAD <= MAX_GROUP_BYTES
 	}
 
 	fn add(&mut self, payload: usize) {
@@ -166,7 +201,7 @@ impl GroupBudget {
 	}
 
 	fn nearly_full(&self) -> bool {
-		self.frames >= moq_net::group::MAX_GROUP_FRAMES / 4 * 3 || self.bytes >= moq_net::group::MAX_CACHE_BYTES / 4 * 3
+		self.frames >= MAX_GROUP_FRAMES / 4 * 3 || self.bytes >= MAX_GROUP_BYTES / 4 * 3
 	}
 }
 
@@ -203,7 +238,7 @@ impl CatalogWatch {
 
 	/// Whether the current catalog maps media timestamps to capture times.
 	pub(crate) fn has_capture_times(&self) -> bool {
-		self.section.capture_origin.is_some() || self.catalog.clock.is_some()
+		self.section.capture_origin.is_some() || self.catalog.sync.clock.is_some()
 	}
 
 	/// The capture time of a frame with media timestamp `pts`, by the current catalog.
@@ -219,8 +254,8 @@ impl CatalogWatch {
 		};
 		match updates.next().await {
 			Ok(Some(catalog)) => {
-				self.section = MoqrosSection::read(&catalog);
-				*self.catalog = catalog;
+				self.section = MoqrosSection::read(&catalog.value);
+				*self.catalog = catalog.value;
 			}
 			Ok(None) => self.updates = None,
 			Err(err) => {
@@ -231,40 +266,45 @@ impl CatalogWatch {
 	}
 }
 
-/// Watches the announcement of one subscribed broadcast.
+/// Watches who serves one subscribed broadcast.
 ///
-/// A relay doesn't end a subscription when the broadcast's publisher retracts it: the track
-/// just goes quiet. Nor does it move the subscription when another publisher of the same name
-/// takes over. So a subscription ends on any change to the broadcast's route, and the caller
+/// A relay doesn't end a subscription when the broadcast's publisher goes away: the track just
+/// goes quiet. Nor does it move the subscription when another publisher of the same name takes
+/// over. So a subscription ends when its publisher goes offline or is replaced, and the caller
 /// resubscribes to whatever serves the name next.
-///
-/// That includes [`Updated`](moq_net::announce::Kind::Updated), though moq-net delivers a
-/// re-priced route in place: a takeover by another publisher also arrives as `Updated` (the path
-/// stays covered throughout), and it can't be told apart from a mere re-pricing. Route changes
-/// are rare, so an occasional needless resubscribe is the cheaper mistake.
 pub(crate) struct RouteWatch {
-	announced: moq_net::announce::Consumer,
+	following: moq_net::origin::Following,
 	name: String,
 }
 
 impl RouteWatch {
-	/// Watch `name` on `announced`, which has already delivered its current announcement.
-	pub(crate) fn new(announced: moq_net::announce::Consumer, name: &str) -> Self {
-		Self {
-			announced,
+	/// Follow `name` on `consumer`, until its first publisher's broadcast is available.
+	async fn first(consumer: &moq_net::origin::Consumer, name: &str) -> Result<(Self, moq_net::broadcast::Consumer)> {
+		let mut following = consumer.follow(name, None).moq()?;
+		let broadcast = match following.available().await {
+			Ok(Some(broadcast)) => broadcast,
+			Ok(None) | Err(moq_net::Error::Closed) => return Err(Error::NotAnnounced(name.to_string())),
+			Err(err) => return Err(Error::Moq(err.into())),
+		};
+		let watch = Self {
+			following,
 			name: name.to_string(),
-		}
+		};
+		Ok((watch, broadcast))
 	}
 
-	/// Resolves on the next update to this broadcast's announcement: retracted, re-announced,
-	/// or re-routed. Never resolves once the origin closes; the track ends then anyway.
-	async fn changed(&mut self) -> moq_net::announce::Kind {
-		while let Some(update) = self.announced.next().await {
-			if update.prefix.as_str() == self.name {
-				return update.kind;
+	/// Resolves once the broadcast's publisher went offline or was replaced. Never resolves once
+	/// the origin closes; the track ends then anyway.
+	async fn changed(&mut self) -> &'static str {
+		match self.following.available().await {
+			Ok(Some(_)) => "replaced",
+			Ok(None) => "offline",
+			Err(moq_net::Error::Closed) => std::future::pending().await,
+			Err(err) => {
+				tracing::debug!(%err, broadcast = self.name, "following the broadcast failed");
+				"failed"
 			}
 		}
-		std::future::pending().await
 	}
 }
 
@@ -317,8 +357,8 @@ impl GroupReader {
 				self.ended = frame.is_none();
 				Ok(frame)
 			}
-			kind = self.route.changed() => {
-				tracing::info!(broadcast = self.route.name, ?kind, "broadcast announcement changed, ending the subscription");
+			change = self.route.changed() => {
+				tracing::info!(broadcast = self.route.name, change, "broadcast publisher changed, ending the subscription");
 				self.ended = true;
 				Ok(None)
 			}
@@ -334,32 +374,21 @@ pub(crate) struct OpenBroadcast {
 }
 
 impl OpenBroadcast {
-	/// Wait for `name` to be announced on `origin` and read its first catalog. Also watches the
-	/// announcement, which the subscription ends with.
+	/// Wait for `name` to be announced on `origin` and read its first catalog. Also follows the
+	/// broadcast's publisher, which the subscription ends with.
 	pub(crate) async fn open(origin: &moq_net::origin::Producer, name: &str) -> Result<Self> {
-		let consumer = origin.consume();
-		let mut announced = consumer.announced();
-		loop {
-			let update = announced
-				.next()
-				.await
-				.ok_or_else(|| Error::NotAnnounced(name.to_string()))?;
-			if update.kind.is_active() && update.prefix.as_str() == name {
-				break;
-			}
-		}
-
-		let broadcast = consumer.request_broadcast(name).await.moq()?;
+		let (route, broadcast) = RouteWatch::first(&origin.consume(), name).await?;
 		let mut updates = MoqrosCatalog::subscribe(&broadcast).await.hang()?;
 		let first = updates
 			.next()
 			.await
 			.hang()?
-			.ok_or_else(|| Error::NoTracks(name.to_string()))?;
+			.ok_or_else(|| Error::NoTracks(name.to_string()))?
+			.value;
 		Ok(Self {
 			broadcast,
 			catalog: CatalogWatch::new(updates, first),
-			route: RouteWatch::new(announced, name),
+			route,
 		})
 	}
 

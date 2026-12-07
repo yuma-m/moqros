@@ -50,6 +50,7 @@ gstreamer-app = { workspace = true, optional = true }
 gstreamer-video = { workspace = true, optional = true }
 hang.workspace = true
 moq-tokio.workspace = true
+moq-net.workspace = true
 openh264 = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 env-libvpx-sys = { workspace = true, optional = true }

@@ -17,7 +17,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  MOQ_RELAY_VERSION: 0.17.2
+  MOQ_RELAY_VERSION: 0.22.0
 
 jobs:
   # Whether anything but docs, the web viewer and other files the Rust build doesn't read changed.
@@ -74,7 +74,7 @@ jobs:
       - name: Install moq-relay
         run: |
           if ! command -v moq-relay >/dev/null; then
-            cargo install moq-relay --version "$MOQ_RELAY_VERSION" --locked --no-default-features --features noq,websocket
+            cargo install moq-relay --version "$MOQ_RELAY_VERSION" --locked
           fi
       - name: Test
         run: |

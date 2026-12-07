@@ -12,7 +12,7 @@ pub(crate) fn catalog_codec(keyframe: &[u8]) -> VideoCodec {
 	let sps = nals(keyframe).find(|nal| nal.first().map(|h| h & 0x1f) == Some(7) && nal.len() >= 4);
 	let (profile, constraints, level) = sps.map_or((0x42, 0xc0, 0x1f), |sps| (sps[1], sps[2], sps[3]));
 	VideoCodec::H264(hang::catalog::H264 {
-		inline: true,
+		in_band: true,
 		profile,
 		constraints,
 		level,

@@ -18,11 +18,6 @@ targets = [
 # Transitive ones can only be fixed upstream, so failing CI on them is just noise. Vulnerabilities
 # are still checked across the whole graph.
 unmaintained = "workspace"
-ignore = [
-	# rsa (Marvin attack): only reached through moq-auth, a dev-dependency the relay tests use to sign
-	# throwaway tokens. No fixed release exists.
-	{ id = "RUSTSEC-2023-0071", reason = "dev-only via moq-auth; no fixed rsa release" },
-]
 
 [licenses]
 # Every license must be compatible with distributing moqros as MIT OR Apache-2.0.
@@ -32,6 +27,7 @@ allow = [
 	"Apache-2.0 WITH LLVM-exception",
 	"BSD-2-Clause",
 	"BSD-3-Clause",
+	"BSL-1.0",
 	"CC0-1.0",
 	"ISC",
 	"MIT",

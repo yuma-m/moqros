@@ -6,10 +6,9 @@ ARG ROS_DISTRO=jazzy
 # moq-relay from crates.io
 # ---------------------------------------------------------------------------
 FROM rust:1-bookworm AS relay-build
-ARG MOQ_RELAY_VERSION=0.17.2
+ARG MOQ_RELAY_VERSION=0.22.0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install moq-relay --version ${MOQ_RELAY_VERSION} --locked \
-      --no-default-features --features noq,websocket --root /opt/moq
+    cargo install moq-relay --version ${MOQ_RELAY_VERSION} --locked --root /opt/moq
 
 FROM debian:bookworm-slim AS relay
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

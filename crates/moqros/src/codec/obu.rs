@@ -3,7 +3,7 @@
 //!
 //! Frames are temporal units in the low-overhead bitstream format: OBUs that carry their size.
 
-use hang::catalog::{AV1, VideoCodec};
+use hang::catalog::{AV1, Tier, VideoCodec};
 
 const OBU_SEQUENCE_HEADER: u8 = 1;
 const OBU_FRAME_HEADER: u8 = 3;
@@ -246,8 +246,12 @@ impl SequenceHeader {
 			profile: self.profile,
 			level,
 			// Only levels above 3.3 (7) have a High tier.
-			tier: if self.high_tier && level > 7 { 'H' } else { 'M' },
-			bitdepth: self.bit_depth,
+			tier: if self.high_tier && level > 7 {
+				Tier::High
+			} else {
+				Tier::Main
+			},
+			bit_depth: self.bit_depth,
 			mono_chrome: self.mono_chrome,
 			..Default::default()
 		})
