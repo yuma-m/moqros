@@ -1,4 +1,4 @@
-import { Net, Player, Signals } from "@moq/watch";
+import { Hang, Net, Player, Signals } from "@moq/watch";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useConnection } from "../moq/ConnectionContext";
 import { useOptionalValue } from "../moq/useSignal";
@@ -18,6 +18,39 @@ function useFps(player: Player | undefined): number {
 		return () => clearInterval(timer);
 	}, [player]);
 	return fps;
+}
+
+/**
+ * Mean glass-to-glass latency over the last second: now minus the capture time of each painted
+ * frame, in ms. Undefined when the catalog has no wall clock (e.g. sim time) or nothing was painted.
+ */
+function useLatency(player: Player | undefined): number | undefined {
+	const [latency, setLatency] = useState<number>();
+	useEffect(() => {
+		if (!player) return;
+		let sum = 0;
+		let count = 0;
+		const unsubscribe = player.renderer.out.timestamp.subscribe(() => {
+			const pts = player.renderer.out.timestamp.peek();
+			// The publisher only sets `clock` when its capture times are wall-clock times.
+			const clock = player.broadcast.out.catalog.peek()?.clock;
+			if (pts === undefined || !clock) return;
+			const captured = Hang.Catalog.MOQ_EPOCH_UNIX_MILLIS + (clock.wall * 1000) / clock.timescale + pts;
+			sum += Date.now() - captured;
+			count++;
+		});
+		const timer = setInterval(() => {
+			setLatency(count > 0 ? sum / count : undefined);
+			sum = 0;
+			count = 0;
+		}, 1000);
+		return () => {
+			unsubscribe();
+			clearInterval(timer);
+			setLatency(undefined);
+		};
+	}, [player]);
+	return latency;
 }
 
 /** Short name of a WebCodecs codec string, e.g. `AV1` for `av01.0.05M.08`. */
@@ -73,6 +106,7 @@ export function VideoPanel({ name, onClose }: { name: string; onClose: () => voi
 	// The rendition being played; its codec string can change when the publisher restarts.
 	const config = useOptionalValue(player?.video.source.out.config);
 	const fps = useFps(player);
+	const latency = useLatency(player);
 
 	let line: ReactNode;
 	if (!connection) line = "invalid relay URL";
@@ -88,7 +122,16 @@ export function VideoPanel({ name, onClose }: { name: string; onClose: () => voi
 						<span title={config.codec}>{codecName(config.codec)}</span>
 					</>
 				)}
-				{` · ${fps} fps${stalled ? " · stalled" : ""}`}
+				{` · ${fps} fps`}
+				{latency !== undefined && (
+					<>
+						{" · "}
+						<span title="Now minus the capture time of the painted frame. Includes any offset between the publisher's clock and this machine's, so keep both synchronized (e.g. NTP).">
+							latency {Math.round(latency)} ms
+						</span>
+					</>
+				)}
+				{stalled && " · stalled"}
 			</>
 		);
 

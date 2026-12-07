@@ -63,6 +63,13 @@ To sign viewers in, issue them JWTs and add one to the relay URL (`?jwt=…`); s
 [Cloudflare MoQ relay](../../crates/moqros-cli/README.md#cloudflare-moq-relay), use the URL with the
 subscribe-only token.
 
+## Latency
+
+When the stamps are wall-clock times, a video panel shows the glass-to-glass latency: the current time
+minus the capture time of each painted frame, averaged over a second. It compares the robot's clock with
+this machine's, so it includes any offset between the two; keep them synchronized (e.g. NTP). With sim time,
+the catalog has no wall clock and the latency is hidden.
+
 ## Data renderers
 
 JSON messages show as a tree or as text, and CDR messages as their size and a hex dump (the browser can't
