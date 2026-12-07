@@ -66,9 +66,11 @@ subscribe-only token.
 ## Latency
 
 When the stamps are wall-clock times, a video panel shows the glass-to-glass latency: the current time
-minus the capture time of each painted frame, averaged over a second. It compares the robot's clock with
-this machine's, so it includes any offset between the two; keep them synchronized (e.g. NTP). With sim time,
-the catalog has no wall clock and the latency is hidden.
+minus the capture time of each painted frame, the median over a second. It compares the robot's clock with
+this machine's, so it includes any offset between the two; keep them synchronized (e.g. NTP). It's hidden when
+the stamps are before 2020 (e.g. a simulator's clock starting at zero), since the catalog then has no wall
+clock. Stamps that look like wall-clock times but aren't the capture time, such as a replayed rosbag's, give
+meaningless values.
 
 ## Data renderers
 
