@@ -26,12 +26,14 @@ const IDLE: GamepadInput = { id: undefined, linear: 0, angular: 0, stop: false }
 
 /**
  * Reads axis `index` with up and left positive (the API has them negative), scaled to rise from 0
- * at the dead zone's edge and rounded so stick noise doesn't count as a change.
+ * at the dead zone's edge and rounded so stick noise doesn't count as a change. An axis counts only
+ * once it has been seen at the center, since on some pads the index holds a trigger resting at ±1.
  */
-function axis(pad: Gamepad, index: number): number {
+function axis(pad: Gamepad, index: number, centered: Set<number>): number {
 	const value = -(pad.axes[index] ?? 0);
 	const magnitude = Math.abs(value);
-	if (magnitude <= DEAD_ZONE) return 0;
+	if (magnitude <= DEAD_ZONE) centered.add(index);
+	if (magnitude <= DEAD_ZONE || !centered.has(index)) return 0;
 	const scaled = Math.min(1, (magnitude - DEAD_ZONE) / (1 - DEAD_ZONE));
 	return Math.round(Math.sign(value) * scaled * 100) / 100 || 0;
 }
@@ -47,15 +49,21 @@ export function useGamepad(enabled: boolean): GamepadInput {
 
 	useEffect(() => {
 		if (!enabled || !("getGamepads" in navigator)) {
-			setInput((input) => (input.linear || input.angular || input.stop ? { ...input, linear: 0, angular: 0, stop: false } : input));
+			setInput(IDLE);
 			return;
 		}
+		let id: string | undefined;
+		const centered = new Set<number>();
 		const poll = () => {
-			const pad = navigator.getGamepads().find((pad) => pad?.connected);
+			const pad = Array.from(navigator.getGamepads()).find((pad) => pad?.connected);
+			if (pad?.id !== id) {
+				id = pad?.id;
+				centered.clear();
+			}
 			let next = IDLE;
 			if (pad) {
-				let linear = axis(pad, LEFT_Y);
-				let angular = axis(pad, RIGHT_X);
+				let linear = axis(pad, LEFT_Y, centered);
+				let angular = axis(pad, RIGHT_X, centered);
 				const stop = STOP_BUTTONS.some((index) => pad.buttons[index]?.pressed);
 				if (stop) latched.current = true;
 				else if (linear === 0 && angular === 0) latched.current = false;

@@ -129,12 +129,19 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 		};
 	}, [press, stop]);
 
-	const levels: Record<Direction, number> = {
-		forward: Math.max(0, forward),
-		back: Math.max(0, -forward),
-		left: Math.max(0, left),
-		right: Math.max(0, -left),
-	};
+	const levels: Record<Direction, number> = gamepadDriving
+		? {
+				forward: Math.max(0, forward),
+				back: Math.max(0, -forward),
+				left: Math.max(0, left),
+				right: Math.max(0, -left),
+			}
+		: {
+				forward: held.has("forward") ? 1 : 0,
+				back: held.has("back") ? 1 : 0,
+				left: held.has("left") ? 1 : 0,
+				right: held.has("right") ? 1 : 0,
+			};
 	const button = (direction: Direction, label: string) => (
 		<button
 			type="button"
@@ -201,7 +208,7 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 					</p>
 					<p className="hint">
 						{gamepad.id ? `Gamepad: ${gamepad.id}.` : "Press a button on a gamepad to use it."} Left stick drives,
-						right stick turns (dead zone {DEAD_ZONE * 100}%), a face button stops.
+						right stick turns (dead zone {Math.round(DEAD_ZONE * 100)}%), a face button stops.
 					</p>
 				</div>
 			</div>
