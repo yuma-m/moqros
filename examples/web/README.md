@@ -42,6 +42,10 @@ set `linear.x`, and left and right set `angular.z`, up to the speeds on the slid
 (on the pad, or with WASD or the arrow keys), it repeats the command every 100 ms. Releasing it, pressing Space,
 or leaving the window sends one zero command.
 
+A gamepad works too, once a button is pressed on the page. Past a 15% dead zone, the left stick's Y and the right
+stick's X scale the speeds in proportion, sending on each change, and the arrows shade with how far they're
+pushed. A face button stops until both sticks return to center.
+
 Only a page that's visible and focused publishes; it retracts the broadcast when it goes to the background. A
 relay keeps serving the first publisher of a name, so this lets the tab or window in use take over from others
 left open. Bridge the broadcast onto ROS with `moqros-sub` or `moqros-bridge`

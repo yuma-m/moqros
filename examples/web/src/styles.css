@@ -251,9 +251,11 @@ canvas {
 	font-size: 22px;
 }
 
+/* Shaded by --level, how hard the direction is driven; faint at the slightest push. */
 .teleop .pad button.active {
-	background: #2f6fdf;
-	color: #fff;
+	--mix: calc(25% + var(--level, 1) * 75%);
+	background: color-mix(in srgb, #2f6fdf var(--mix), ButtonFace);
+	color: color-mix(in srgb, #fff var(--mix), ButtonText);
 }
 
 .teleop .speeds {

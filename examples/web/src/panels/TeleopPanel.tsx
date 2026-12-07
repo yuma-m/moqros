@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { twist, useTeleopPublisher } from "../moq/useTeleopPublisher";
 import { Panel } from "./Panel";
+import { DEAD_ZONE, useGamepad } from "./useGamepad";
 
 type Direction = "forward" | "back" | "left" | "right";
 
@@ -49,6 +50,8 @@ function typing(target: EventTarget | null): boolean {
  * Drive a robot: publishes `geometry_msgs/msg/Twist` on the broadcast `name` while a direction
  * is held, from the pad or the keyboard (WASD or arrow keys, Space to stop). Up and down set
  * `linear.x`, left and right `angular.z`. Releasing every direction sends one zero command.
+ * A gamepad drives in proportion instead while a stick is over: the left stick's Y sets
+ * `linear.x`, the right stick's X `angular.z`, and a face button stops.
  *
  * Only the page in use (visible and focused) publishes, so the newest tab or window takes over
  * the robot, and one left in the background can't hold on to it.
@@ -60,9 +63,14 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 	const [maxLinear, setMaxLinear] = useState(0.5);
 	const [maxAngular, setMaxAngular] = useState(1.0);
 	const [sent, setSent] = useState(0);
+	const gamepad = useGamepad(inUse);
 
-	const linear = ((held.has("forward") ? 1 : 0) - (held.has("back") ? 1 : 0)) * maxLinear;
-	const angular = ((held.has("left") ? 1 : 0) - (held.has("right") ? 1 : 0)) * maxAngular;
+	const gamepadDriving = gamepad.linear !== 0 || gamepad.angular !== 0;
+	// In [-1, 1], before scaling by the sliders.
+	const forward = gamepadDriving ? gamepad.linear : (held.has("forward") ? 1 : 0) - (held.has("back") ? 1 : 0);
+	const left = gamepadDriving ? gamepad.angular : (held.has("left") ? 1 : 0) - (held.has("right") ? 1 : 0);
+	const linear = forward * maxLinear;
+	const angular = left * maxAngular;
 	const moving = linear !== 0 || angular !== 0;
 
 	const publish = useRef(() => {});
@@ -92,6 +100,10 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 	const stop = useCallback(() => setHeld(new Set()), []);
 
 	useEffect(() => {
+		if (gamepad.stop) stop();
+	}, [gamepad.stop, stop]);
+
+	useEffect(() => {
 		const key = (down: boolean) => (event: KeyboardEvent) => {
 			if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
 			if (event.code === "Space") {
@@ -117,10 +129,24 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 		};
 	}, [press, stop]);
 
+	const levels: Record<Direction, number> = gamepadDriving
+		? {
+				forward: Math.max(0, forward),
+				back: Math.max(0, -forward),
+				left: Math.max(0, left),
+				right: Math.max(0, -left),
+			}
+		: {
+				forward: held.has("forward") ? 1 : 0,
+				back: held.has("back") ? 1 : 0,
+				left: held.has("left") ? 1 : 0,
+				right: held.has("right") ? 1 : 0,
+			};
 	const button = (direction: Direction, label: string) => (
 		<button
 			type="button"
-			className={held.has(direction) ? "active" : undefined}
+			className={levels[direction] > 0 ? "active" : undefined}
+			style={{ "--level": levels[direction] } as CSSProperties}
 			onPointerDown={(event) => {
 				event.currentTarget.setPointerCapture(event.pointerId);
 				press(direction, true);
@@ -179,6 +205,10 @@ export function TeleopPanel({ name, onClose }: { name: string; onClose: () => vo
 					<p className="hint">
 						Hold WASD or the arrow keys, or the pad. Space stops. Sends <code>geometry_msgs/msg/Twist</code> every{" "}
 						{RATE_MS} ms while held.
+					</p>
+					<p className="hint">
+						{gamepad.id ? `Gamepad: ${gamepad.id}.` : "Press a button on a gamepad to use it."} Left stick drives,
+						right stick turns (dead zone {Math.round(DEAD_ZONE * 100)}%), a face button stops.
 					</p>
 				</div>
 			</div>
