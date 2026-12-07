@@ -1,4 +1,4 @@
-import { Net, Player, Signals } from "@moq/watch";
+import { Hang, Net, Player, Signals } from "@moq/watch";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useConnection } from "../moq/ConnectionContext";
 import { useOptionalValue } from "../moq/useSignal";
@@ -18,6 +18,50 @@ function useFps(player: Player | undefined): number {
 		return () => clearInterval(timer);
 	}, [player]);
 	return fps;
+}
+
+/** How long the last latency stays shown without new samples, so slow cameras don't flicker. */
+const LATENCY_HOLD_MS = 3000;
+
+function median(values: number[]): number {
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(sorted.length / 2);
+	return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Glass-to-glass latency in ms: now minus the capture time of each painted frame, as the median
+ * over the last second. The median ignores the odd frame paired with the wrong catalog while a
+ * restarted publisher's new catalog arrives. Undefined when the catalog has no wall clock (e.g.
+ * sim time) or nothing was painted for a while.
+ */
+function useLatency(player: Player | undefined): number | undefined {
+	const [latency, setLatency] = useState<number>();
+	useEffect(() => {
+		if (!player) return;
+		let samples: number[] = [];
+		let lastSample = 0;
+		const unsubscribe = player.renderer.out.timestamp.subscribe(() => {
+			const pts = player.renderer.out.timestamp.peek();
+			// The publisher only sets `clock` when its capture times are wall-clock times.
+			const clock = player.broadcast.out.catalog.peek()?.clock;
+			if (pts === undefined || !clock) return;
+			const captured = Hang.Catalog.MOQ_EPOCH_UNIX_MILLIS + (clock.wall * 1000) / clock.timescale + pts;
+			lastSample = performance.now();
+			samples.push(Date.now() - captured);
+		});
+		const timer = setInterval(() => {
+			if (samples.length > 0) setLatency(median(samples));
+			else if (performance.now() - lastSample > LATENCY_HOLD_MS) setLatency(undefined);
+			samples = [];
+		}, 1000);
+		return () => {
+			unsubscribe();
+			clearInterval(timer);
+			setLatency(undefined);
+		};
+	}, [player]);
+	return latency;
 }
 
 /** Short name of a WebCodecs codec string, e.g. `AV1` for `av01.0.05M.08`. */
@@ -73,6 +117,7 @@ export function VideoPanel({ name, onClose }: { name: string; onClose: () => voi
 	// The rendition being played; its codec string can change when the publisher restarts.
 	const config = useOptionalValue(player?.video.source.out.config);
 	const fps = useFps(player);
+	const latency = useLatency(player);
 
 	let line: ReactNode;
 	if (!connection) line = "invalid relay URL";
@@ -88,7 +133,16 @@ export function VideoPanel({ name, onClose }: { name: string; onClose: () => voi
 						<span title={config.codec}>{codecName(config.codec)}</span>
 					</>
 				)}
-				{` · ${fps} fps${stalled ? " · stalled" : ""}`}
+				{` · ${fps} fps`}
+				{latency !== undefined && (
+					<>
+						{" · "}
+						<span title="Now minus the capture time of the painted frame. Includes any offset between the publisher's clock and this machine's, so keep both synchronized (e.g. NTP). Meaningless for replayed stamps (e.g. a rosbag).">
+							latency {Math.round(latency)} ms
+						</span>
+					</>
+				)}
+				{stalled && " · stalled"}
 			</>
 		);
 

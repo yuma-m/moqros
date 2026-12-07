@@ -276,13 +276,13 @@ JWT-shaped path segment as `/REDACTED`) when they log the URL.
 ## Cloudflare MoQ relay
 
 The bridges and the web viewer also work with [Cloudflare's MoQ relays](https://developers.cloudflare.com/moq/),
-which speak the IETF MoQ Transport drafts (draft-16 here). Create a relay in the Cloudflare dashboard
+which speak the IETF MoQ Transport drafts (draft-18 here). Create a relay in the Cloudflare dashboard
 (**Media > Realtime > MoQ Relay**) or through its API; it comes with a publish/subscribe token and a subscribe-only
 token. The token goes in the URL path:
 
 ```sh
-moqros-pub --url "https://draft-16.cloudflare.mediaoverquic.com/$CF_PUB_TOKEN" --topic /camera/image_raw
-moqros-sub --url "https://draft-16.cloudflare.mediaoverquic.com/$CF_SUB_TOKEN" --broadcast camera/image_raw
+moqros-pub --url "https://draft-18.cloudflare.mediaoverquic.com/$CF_PUB_TOKEN" --topic /camera/image_raw
+moqros-sub --url "https://draft-18.cloudflare.mediaoverquic.com/$CF_SUB_TOKEN" --broadcast camera/image_raw
 ```
 
 For the viewer, put the subscribe-only token's URL in the Relay URL field. Each token covers its whole relay,
