@@ -73,8 +73,9 @@ jobs:
       - run: cargo clippy -p moqros --all-targets --features h264,av1,hw -- -D warnings
       - name: Install moq-relay
         run: |
-          if ! command -v moq-relay >/dev/null; then
-            cargo install moq-relay --version "$MOQ_RELAY_VERSION" --locked
+          # rust-cache restores ~/.cargo/bin, which may hold another version.
+          if [ "$(moq-relay --version 2>/dev/null)" != "moq-relay $MOQ_RELAY_VERSION" ]; then
+            cargo install moq-relay --version "$MOQ_RELAY_VERSION" --locked --force
           fi
       - name: Test
         run: |
