@@ -9,9 +9,9 @@ function useFps(player: Player | undefined): number {
 	const [fps, setFps] = useState(0);
 	useEffect(() => {
 		if (!player) return;
-		let last = player.video.out.stats.peek()?.frameCount ?? 0;
+		let last = player.video.out.stats.peek()?.frames ?? 0;
 		const timer = setInterval(() => {
-			const count = player.video.out.stats.peek()?.frameCount ?? 0;
+			const count = player.video.out.stats.peek()?.frames ?? 0;
 			setFps(Math.max(0, count - last));
 			last = count;
 		}, 1000);
@@ -44,9 +44,14 @@ function useLatency(player: Player | undefined): number | undefined {
 		const unsubscribe = player.renderer.out.timestamp.subscribe(() => {
 			const pts = player.renderer.out.timestamp.peek();
 			// The publisher only sets `clock` when its capture times are wall-clock times.
-			const clock = player.broadcast.out.catalog.peek()?.clock;
+			const clock = player.broadcast.out.catalog.peek()?.sync?.clock;
 			if (pts === undefined || !clock) return;
-			const captured = Hang.Catalog.MOQ_EPOCH_UNIX_MILLIS + (clock.wall * 1000) / clock.timescale + pts;
+			let captured: number;
+			try {
+				captured = Hang.Catalog.wallClockTime(clock, Math.round(pts.asMicros()), 1_000_000).asUnixMillis();
+			} catch {
+				return;
+			}
 			lastSample = performance.now();
 			samples.push(Date.now() - captured);
 		});
@@ -89,19 +94,20 @@ export function VideoPanel({ name, onClose }: { name: string; onClose: () => voi
 		if (!connection || !canvas.current) return;
 		const player = new Player({
 			origin: connection.origin,
-			probe: connection.probe,
 			name: Net.Path.from(name),
 			enabled: true,
-			announced: true,
+			follow: true,
 			// moqros publishes a hang catalog without the ".hang" name suffix.
 			catalogFormat: "hang",
-			canvas: canvas.current,
 			paused,
 			// Robot video: paint each frame as soon as it decodes. There's no audio to sync with.
 			delay: "instant",
-			muted: true,
-			// Stop downloading while the panel is scrolled away or the tab is hidden.
-			visible: "100px",
+			video: {
+				canvas: canvas.current,
+				// Stop downloading while the panel is scrolled away or the tab is hidden.
+				visible: "100px",
+			},
+			audio: { muted: true },
 		});
 		setPlayer(player);
 		return () => {

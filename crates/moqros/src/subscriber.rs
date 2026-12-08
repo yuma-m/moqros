@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use hang::moq_net;
 
 use crate::catalog::{self, Kind};
 use crate::codec::{Codec, Decoder};
@@ -150,13 +149,16 @@ pub struct Announcements {
 }
 
 impl Announcements {
-	/// The name of the next broadcast announced (or announced again) under the prefix, or `None`
-	/// once the connection is gone for good. Names come from whoever announces them.
+	/// The name of the next broadcast announced (or announced again after going away) under the
+	/// prefix, or `None` once the connection is gone for good. Names come from whoever announces
+	/// them.
 	pub async fn next(&mut self) -> Option<String> {
-		while let Some(update) = self.announced.next().await {
-			let name = update.prefix.as_str();
-			if update.kind.is_active() && crate::broadcast_is_under(name, &self.prefix) {
-				return Some(name.to_string());
+		while let Some(event) = self.announced.next().await {
+			if let moq_net::announce::Event::Present(announce) = event {
+				let name = announce.prefix.as_str();
+				if crate::broadcast_is_under(name, &self.prefix) {
+					return Some(name.to_string());
+				}
 			}
 		}
 		None
@@ -265,7 +267,12 @@ impl ImageSubscriber {
 			return Ok(None);
 		};
 		let frame = hang::container::Frame::decode(frame.payload).hang()?;
-		let timestamp = Duration::from_micros(u64::try_from(frame.timestamp.as_micros()).unwrap_or(u64::MAX));
+		let micros = frame
+			.timestamp
+			.as_micros()
+			.ok()
+			.and_then(|micros| u64::try_from(micros).ok());
+		let timestamp = Duration::from_micros(micros.unwrap_or(u64::MAX));
 		Ok(Some(VideoFrame {
 			timestamp,
 			capture_time: self.video.catalog().capture_time(timestamp),
@@ -326,17 +333,14 @@ mod tests {
 	#[tokio::test]
 	async fn follows_announcements_under_a_prefix() {
 		let origin = moq_tokio::origin::spawn();
-		let first = origin.create_broadcast("robots/a/camera").unwrap();
-		first.announce(Default::default()).unwrap();
+		let _first = origin.route("robots/a/camera", Default::default()).unwrap();
 		// What `Subscriber::announced("robots/")` returns.
 		let mut announced = Announcements {
 			announced: origin.consume().announced(),
 			prefix: "robots".into(),
 		};
-		let other = origin.create_broadcast("robots2/camera").unwrap();
-		other.announce(Default::default()).unwrap();
-		let second = origin.create_broadcast("robots/b/camera").unwrap();
-		second.announce(Default::default()).unwrap();
+		let _other = origin.route("robots2/camera", Default::default()).unwrap();
+		let _second = origin.route("robots/b/camera", Default::default()).unwrap();
 		assert_eq!(announced.next().await.as_deref(), Some("robots/a/camera"));
 		assert_eq!(announced.next().await.as_deref(), Some("robots/b/camera"));
 	}

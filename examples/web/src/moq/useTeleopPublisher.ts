@@ -14,6 +14,22 @@ export const TWIST_TYPE = "geometry_msgs/msg/Twist";
 /** How long the broadcast outlives the stop command it sends last. */
 const STOP_GRACE_MS = 300;
 
+const encoder = new TextEncoder();
+
+/** Group starts must strictly increase, so stamp each message at least 1 µs after the last. */
+function clock(): () => Net.Time.Timestamp {
+	let last = -1;
+	return () => {
+		last = Math.max(last + 1, Math.round(performance.now() * 1000));
+		return Net.Time.Timestamp.fromMicros(last);
+	};
+}
+
+/** Write `value` as the single JSON frame of a new group of `track`. */
+function writeJson(track: Net.Track.Producer, timestamp: Net.Time.Timestamp, value: unknown) {
+	track.appendGroup({ payload: encoder.encode(JSON.stringify(value)), timestamp }).finish();
+}
+
 export function twist(linear: number, angular: number): Twist {
 	// Every field: r2r deserializes the whole message, so a missing one fails on the robot.
 	return { linear: { x: linear, y: 0, z: 0 }, angular: { x: 0, y: 0, z: angular } };
@@ -32,7 +48,7 @@ export function twist(linear: number, angular: number): Twist {
  */
 export function useTeleopPublisher(name: string, active: boolean): { send: (message: Twist) => void; ready: boolean } {
 	const connection = useConnection();
-	const track = useRef<Net.Track.Producer>(undefined);
+	const track = useRef<{ producer: Net.Track.Producer; now: () => Net.Time.Timestamp }>(undefined);
 	const [ready, setReady] = useState(false);
 
 	useEffect(() => {
@@ -41,40 +57,43 @@ export function useTeleopPublisher(name: string, active: boolean): { send: (mess
 			const origin = effect.get(connection.origin);
 			if (!origin) return;
 
-			const broadcast = origin.createBroadcast(Net.Path.from(name));
-			const catalog = broadcast.createTrack(Hang.Catalog.TRACK, { priority: Hang.Catalog.PRIORITY.catalog });
-			const group = catalog.appendGroup();
+			const route = origin.route(Net.Path.from(name), { hidden: true });
+			const catalog = route.broadcast.createTrack(Hang.Catalog.TRACK, {
+				priority: Hang.Catalog.PRIORITY.catalog,
+				timescale: Net.Time.Timescale.MILLI,
+			});
+			const data = route.broadcast.createTrack(DATA_TRACK, {
+				priority: Hang.Catalog.PRIORITY.text,
+				timescale: Net.Time.Timescale.MICRO,
+			});
+			if (!catalog || !data) throw new Error("teleop broadcast tracks already exist");
 			// What moqros::DataSettings::from_catalog reads; see crates/moqros/src/data.rs.
-			group.writeJson({
+			writeJson(catalog, Net.Time.Timestamp.fromMillis(0), {
 				json: { tracks: { [DATA_TRACK]: { mode: "snapshot", schema: `ros2:${TWIST_TYPE}`, rosType: TWIST_TYPE } } },
 			});
-			group.close();
-			track.current = broadcast.createTrack(DATA_TRACK, { priority: Hang.Catalog.PRIORITY.text });
-			broadcast.announce();
+			const current = { producer: data, now: clock() };
+			track.current = current;
+			route.announce();
 			setReady(true);
 
 			effect.cleanup(() => {
 				// Leave the robot stopped rather than wait for its own timeout. The stop and the
 				// retraction travel on different streams, so close a little later: a subscriber
-				// that sees the retraction first would drop the stop. Recreating the broadcast
+				// that sees the retraction first would drop the stop. Recreating the route
 				// meanwhile is fine; the origin replaces this one, and closing it late doesn't
 				// retract its successor.
-				const stop = track.current?.appendGroup();
-				stop?.writeJson(twist(0, 0));
-				stop?.close();
+				writeJson(current.producer, current.now(), twist(0, 0));
 				track.current = undefined;
 				setReady(false);
-				setTimeout(() => broadcast.close(), STOP_GRACE_MS);
+				setTimeout(() => route.close(), STOP_GRACE_MS);
 			});
 		});
 		return () => effect.close();
 	}, [connection, name, active]);
 
 	const send = useCallback((message: Twist) => {
-		const group = track.current?.appendGroup();
-		if (!group) return;
-		group.writeJson(message);
-		group.close();
+		const current = track.current;
+		if (current) writeJson(current.producer, current.now(), message);
 	}, []);
 
 	return { send, ready };

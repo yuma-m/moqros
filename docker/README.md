@@ -105,7 +105,7 @@ It exits non-zero if a check fails or a topic stays silent for 120 s, and then w
 The demos are meant for one machine:
 
 - **Anyone who reaches the relay can watch, and publish.** `relay.toml` grants anonymous publish *and*
-  subscribe under `anon/` (`[auth] public = "anon/**"`). With port 4443 reachable, anyone who knows the
+  subscribe under `anon/` (`[auth] public = "anon"`). With port 4443 reachable, anyone who knows the
   address can watch every broadcast, and can publish broadcasts of their own, which `moqros-sub` and
   `moqros-bridge` republish on ROS. In the teleop demo, that means they can drive the robot.
 - **The compose files listen on all interfaces.** Their `ports:` entries bind 4443 (relay) and 8080 (viewer)

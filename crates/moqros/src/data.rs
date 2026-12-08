@@ -9,16 +9,18 @@
 //! timestamps are relative to the capture time in the catalog's `moqros.captureOrigin`, as for
 //! video, and [`DataMessage::capture_time`] puts them back together.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use hang::catalog::PRIORITY;
-use hang::moq_net;
 
 use crate::catalog::{self, DATA_TRACK, MoqrosSection};
 use crate::clock::StreamClock;
 use crate::track::{BroadcastWriter, GroupWriter, TrackReader};
 use crate::{Error, Result};
+
+/// How long readers may still get a data group after a newer one started.
+const MAX_AGE: Duration = Duration::from_secs(5);
 
 /// How each message is serialized on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,7 +46,7 @@ pub enum DataMode {
 	#[default]
 	Snapshot,
 	/// Lossless log: messages go into one group and are delivered in order. A group that
-	/// reaches moq-net's limits (8192 messages or 32 MB) is closed and the next one continues.
+	/// reaches moqros's group limits (8192 messages or 32 MB) is closed and the next one continues.
 	Stream,
 }
 
@@ -92,8 +94,11 @@ impl DataSettings {
 /// Writes messages into one MoQ data broadcast.
 pub struct DataPublisher {
 	settings: DataSettings,
-	/// The timeline of [`DataPublisher::publish_at`].
+	/// The timeline of both [`DataPublisher::publish`] and [`DataPublisher::publish_at`].
 	clock: StreamClock,
+	/// The monotonic clock [`DataPublisher::publish`] reads send times from; [`Self::clock`]
+	/// counts them from the first message.
+	created: Instant,
 	/// Which of [`DataPublisher::publish`] and [`DataPublisher::publish_at`] stamps this
 	/// broadcast, once the first message chose.
 	stamps: Option<Stamps>,
@@ -109,8 +114,13 @@ impl DataPublisher {
 		let section = MoqrosSection::default();
 		let catalog = catalog::data(&settings, &section)?;
 		let mut broadcast = BroadcastWriter::create(origin, name)?;
-		let track = broadcast.create_track(DATA_TRACK, moq_net::track::Info::default().with_priority(PRIORITY.text))?;
+		let info = moq_net::track::Info::default()
+			.with_priority(PRIORITY.text)
+			.with_timescale(moq_net::Timescale::MICRO)
+			.with_max_age(Some(MAX_AGE));
+		let track = broadcast.create_track(DATA_TRACK, info)?;
 		broadcast.publish_catalog(&catalog)?;
+		broadcast.announce()?;
 		tracing::info!(
 			broadcast = name,
 			format = %settings.format,
@@ -122,6 +132,7 @@ impl DataPublisher {
 		Ok(Self {
 			settings,
 			clock: StreamClock::default(),
+			created: Instant::now(),
 			stamps: None,
 			section,
 			track: GroupWriter::new(track),
@@ -146,7 +157,9 @@ impl DataPublisher {
 	/// already stamped with capture times.
 	pub fn publish(&mut self, payload: impl Into<Bytes>) -> Result<()> {
 		self.stamp_with(Stamps::SendTime)?;
-		self.write(moq_net::Timestamp::now(), payload.into())
+		let pts = self.clock.micros(self.created.elapsed());
+		let timestamp = moq_net::Timestamp::from_micros(pts).map_err(|_| Error::Timestamp)?;
+		self.write(timestamp, payload.into())
 	}
 
 	/// Send one message payload captured at `capture` (e.g. its ROS `header.stamp`, as a time
@@ -217,7 +230,8 @@ enum Stamps {
 pub struct DataMessage {
 	/// Frame timestamp: relative to the start of the broadcast for messages published with
 	/// [`DataPublisher::publish_at`], otherwise the send time on the publisher's monotonic clock.
-	/// Only differences are meaningful.
+	/// Only differences are meaningful. Zero when the publisher sent no time (a peer older than
+	/// moq-lite-07).
 	pub timestamp: Duration,
 	/// When the message was captured, from [`DataPublisher::publish_at`] (in the publisher's
 	/// clock), or `None` if the publisher didn't say.
@@ -249,10 +263,11 @@ impl DataSubscriber {
 	pub async fn next_message(&mut self) -> Result<Option<DataMessage>> {
 		let frame = self.reader.next_frame().await?;
 		Ok(frame.map(|frame| {
-			let timestamp = frame.timestamp.into();
+			// A peer before moq-lite-07 delivers the frame without its time.
+			let timestamp = Duration::try_from(frame.timestamp).ok();
 			DataMessage {
-				timestamp,
-				capture_time: self.reader.catalog().capture_time(timestamp),
+				timestamp: timestamp.unwrap_or_default(),
+				capture_time: timestamp.and_then(|timestamp| self.reader.catalog().capture_time(timestamp)),
 				payload: frame.payload,
 			}
 		}))
@@ -306,13 +321,13 @@ mod tests {
 		captured.publish_at(Duration::from_secs(2), "2").unwrap();
 	}
 
-	/// A stream track outgrowing moq-net's group limits continues in a new group.
+	/// A stream track outgrowing moqros's group limits continues in a new group.
 	#[tokio::test]
 	async fn stream_continues_past_a_full_group() {
 		let origin = moq_tokio::origin::spawn();
 		let mut publisher =
 			DataPublisher::new(&origin, "log", settings(DataFormat::Json, DataMode::Stream, None)).unwrap();
-		let broadcast = origin.consume().request_broadcast("log").await.unwrap();
+		let broadcast = origin.consume().request("log", None).await.unwrap();
 		let mut track = broadcast
 			.track(DATA_TRACK)
 			.unwrap()
@@ -324,7 +339,7 @@ mod tests {
 		// Hold the first group before the second exists, as a subscriber that keeps up does.
 		publisher.publish("0").unwrap();
 		let mut group = track.next_group().await.unwrap().unwrap();
-		let count = moq_net::group::MAX_GROUP_FRAMES + 100;
+		let count = crate::track::MAX_GROUP_FRAMES + 100;
 		for i in 1..count {
 			publisher.publish(i.to_string()).unwrap();
 		}

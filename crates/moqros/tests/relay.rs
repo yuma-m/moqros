@@ -39,7 +39,14 @@ fn start_relay(bin: &str, port: u16) -> Relay {
 }
 
 fn start_relay_with(bin: &str, config: impl AsRef<Path>, port: u16) -> Relay {
-	let child = Command::new(bin)
+	let mut command = Command::new(bin);
+	// moq-relay refuses to start on any `MOQ_*` variable it doesn't know.
+	for (key, _) in std::env::vars_os() {
+		if key.to_string_lossy().starts_with("MOQ_") {
+			command.env_remove(key);
+		}
+	}
+	let child = command
 		.arg(config.as_ref())
 		.env("MOQ_LISTEN", format!("127.0.0.1:{port}"))
 		.env("MOQ_WEB_HTTP_LISTEN", format!("127.0.0.1:{port}"))
@@ -318,9 +325,9 @@ async fn client_certificate_authenticates() -> anyhow::Result<()> {
 	std::fs::create_dir_all(&dir)?;
 	write_client_certs(&dir)?;
 
-	// The reference auth server grants certificates `robot/**` and nothing to anyone else.
+	// The reference auth server grants certificates `robot` and nothing to anyone else.
 	let mut policy = moq_auth::serve::Policy::default();
-	let robot: moq_auth::Patterns = ["robot/**".parse()?].into_iter().collect();
+	let robot: moq_auth::Prefixes = ["robot".parse()?].into_iter().collect();
 	policy.mtls = moq_auth::Permissions::new(robot.clone(), robot);
 	let auth = moq_auth::serve::Server::new(policy)?;
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -349,14 +356,19 @@ url = "{auth_url}"
 	let _relay = start_relay_with(&bin, &config, port);
 	tokio::time::sleep(Duration::from_millis(500)).await;
 
-	let url: moqros::Url = format!("http://127.0.0.1:{port}/robot").parse()?;
+	// A client certificate needs TLS: `http://` (the fingerprint fetch) can't present one. The relay's
+	// certificate is self-signed.
+	let url: moqros::Url = format!("https://localhost:{port}/robot").parse()?;
+	let anonymous_config = ClientConfig::new(url.clone()).with_insecure(true);
 
 	// Without a certificate the relay refuses the session.
-	let anonymous = Publisher::connect(&ClientConfig::new(url.clone()))?;
+	let anonymous = Publisher::connect(&anonymous_config)?;
 	let refused = tokio::time::timeout(Duration::from_secs(10), anonymous.established()).await?;
 	assert!(matches!(&refused, Err(err) if err.is_auth()), "{refused:?}");
 
-	let config = ClientConfig::new(url.clone()).with_client_cert(dir.join("robot.pem"), dir.join("robot.key"));
+	let config = anonymous_config
+		.clone()
+		.with_client_cert(dir.join("robot.pem"), dir.join("robot.key"));
 	let publisher = Publisher::connect(&config)?;
 	tokio::time::timeout(Duration::from_secs(10), publisher.established()).await??;
 	let subscriber = Subscriber::connect(&config)?;
@@ -376,7 +388,7 @@ url = "{auth_url}"
 	assert_eq!(&message.payload[..], br#"{"ok":true}"#);
 
 	// Without a certificate the relay refuses the session, so nothing arrives.
-	let anonymous = Subscriber::connect(&ClientConfig::new(url))?;
+	let anonymous = Subscriber::connect(&anonymous_config)?;
 	let refused = async {
 		let mut messages = anonymous.subscribe_data("status").await?;
 		messages.next_message().await

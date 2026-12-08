@@ -207,7 +207,7 @@ moqros-sub --broadcast imu --topic /moqros/imu         # format and type come fr
   newest one when they fall behind. Suits sensor data and state.
 - **`--mode stream`**: messages go into one group and are delivered in order, none skipped. Suits logs and
   commands. The publisher and the relay keep the group's messages, and a subscriber that joins late gets
-  them all from the start of the group. A group holds at most 8192 messages or 32 MB (moq-net's limits);
+  them all from the start of the group. A group holds at most 8192 messages or 32 MB;
   the next message then starts a new group, and late joiners start there. For long-running, high-rate
   topics use `snapshot`.
 - **Type:** without `--type`, `moqros-pub` waits for the topic to appear and asks the ROS graph for its type.

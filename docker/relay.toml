@@ -14,4 +14,4 @@ tls.generate = ["localhost", "relay"]
 listen = "[::]:4443"
 
 [auth]
-public = "anon/**"
+public = "anon"

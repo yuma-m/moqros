@@ -14,10 +14,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hang::catalog::{
-	BinaryConfig, Catalog, Clock, Container, JsonConfig, MOQ_EPOCH_UNIX_MILLIS, Mode, VideoCodec, VideoConfig,
-};
-use hang::moq_net;
+use hang::catalog::{BinaryConfig, Catalog, Clock, Container, JsonConfig, Mode, VideoCodec, VideoConfig};
 use serde_json::{Map, Value};
 
 use crate::codec::{Codec, EncodedFrame, EncoderSettings};
@@ -99,7 +96,7 @@ impl MoqrosSection {
 			section.insert("frameId".into(), frame_id.clone().into());
 		}
 		catalog.ext.insert(SECTION_KEY.into(), section.into());
-		catalog.clock = self.capture_origin.and_then(hang_clock);
+		catalog.sync.clock = self.capture_origin.and_then(hang_clock);
 	}
 
 	/// The capture time of a frame with media timestamp `pts`: from the `captureOrigin`, or else
@@ -109,14 +106,21 @@ impl MoqrosSection {
 			return crate::clock::capture_time(origin, pts);
 		}
 		let pts = moq_net::Timestamp::from_micros(u64::try_from(pts.as_micros()).ok()?).ok()?;
-		catalog.clock?.wall_clock(pts).ok()?.duration_since(UNIX_EPOCH).ok()
+		SystemTime::from(catalog.sync.clock?.wall_clock(pts).ok()?)
+			.duration_since(UNIX_EPOCH)
+			.ok()
 	}
 }
 
 /// hang's clock for a capture origin of `origin` µs since the Unix epoch, if it is after
 /// hang's epoch (2020).
 fn hang_clock(origin: i64) -> Option<Clock> {
-	let since_epoch = u64::try_from(origin).ok()?.checked_sub(MOQ_EPOCH_UNIX_MILLIS * 1000)?;
+	let epoch = SystemTime::from(moq_net::clock::EPOCH)
+		.duration_since(UNIX_EPOCH)
+		.ok()?;
+	let since_epoch = u64::try_from(origin)
+		.ok()?
+		.checked_sub(u64::try_from(epoch.as_micros()).ok()?)?;
 	// Capture times that far past the present aren't wall-clock times.
 	let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
 	if u128::from(u64::try_from(origin).ok()?) > now.as_micros() * 2 {
@@ -531,7 +535,7 @@ mod tests {
 			frame_id: None,
 		};
 		let catalog = data(&settings(DataFormat::Json, DataMode::Snapshot, None), &sim).unwrap();
-		assert!(catalog.clock.is_none());
+		assert!(catalog.sync.clock.is_none());
 		assert_eq!(sim.capture_time(&catalog, pts), Some(Duration::from_millis(13_500)));
 
 		// Wall-clock time: also in hang's clock, which another publisher may send on its own.
@@ -541,14 +545,14 @@ mod tests {
 			frame_id: None,
 		};
 		let mut catalog = data(&settings(DataFormat::Json, DataMode::Snapshot, None), &wall).unwrap();
-		assert!(catalog.clock.is_some());
+		assert!(catalog.sync.clock.is_some());
 		let expected = Some(Duration::from_micros(1_794_000_001_500_000));
 		assert_eq!(wall.capture_time(&catalog, pts), expected);
 		catalog.ext.clear();
 		let section = MoqrosSection::read(&catalog);
 		assert_eq!(section, MoqrosSection::default());
 		assert_eq!(section.capture_time(&catalog, pts), expected);
-		catalog.clock = None;
+		catalog.sync.clock = None;
 		assert_eq!(section.capture_time(&catalog, pts), None);
 	}
 
