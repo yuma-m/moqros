@@ -17,7 +17,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  MOQ_RELAY_VERSION: 0.22.0
+  RELAY_VERSION: 0.22.0
 
 jobs:
   # Whether anything but docs, the web viewer and other files the Rust build doesn't read changed.
@@ -74,8 +74,8 @@ jobs:
       - name: Install moq-relay
         run: |
           # rust-cache restores ~/.cargo/bin, which may hold another version.
-          if [ "$(moq-relay --version 2>/dev/null)" != "moq-relay $MOQ_RELAY_VERSION" ]; then
-            cargo install moq-relay --version "$MOQ_RELAY_VERSION" --locked --force
+          if [ "$(moq-relay --version 2>/dev/null)" != "moq-relay $RELAY_VERSION" ]; then
+            cargo install moq-relay --version "$RELAY_VERSION" --locked --force
           fi
       - name: Test
         run: |

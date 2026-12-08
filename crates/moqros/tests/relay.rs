@@ -39,7 +39,14 @@ fn start_relay(bin: &str, port: u16) -> Relay {
 }
 
 fn start_relay_with(bin: &str, config: impl AsRef<Path>, port: u16) -> Relay {
-	let child = Command::new(bin)
+	let mut command = Command::new(bin);
+	// moq-relay refuses to start on any `MOQ_*` variable it doesn't know.
+	for (key, _) in std::env::vars_os() {
+		if key.to_string_lossy().starts_with("MOQ_") {
+			command.env_remove(key);
+		}
+	}
+	let child = command
 		.arg(config.as_ref())
 		.env("MOQ_LISTEN", format!("127.0.0.1:{port}"))
 		.env("MOQ_WEB_HTTP_LISTEN", format!("127.0.0.1:{port}"))
