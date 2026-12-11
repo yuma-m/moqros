@@ -63,9 +63,8 @@ encoding, ROS parameters, data topics, authentication, and Cloudflare's MoQ rela
 
 ## Library
 
-```toml
-[dependencies]
-moqros = { version = "0.6", features = ["ros"] }   # omit `ros` for the ROS-independent core
+```sh
+cargo add moqros --features ros   # omit `--features ros` for the ROS-independent core
 ```
 
 See [docs.rs](https://docs.rs/moqros) for the API, data broadcasts, use without ROS, the codec features
