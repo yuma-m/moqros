@@ -87,7 +87,8 @@
 //! - **Data broadcasts:** the catalog lists one track, [`DATA_TRACK`], in its `json` section
 //!   ([`DataFormat::Json`]) or its `binary` section ([`DataFormat::Cdr`], MIME type
 //!   [`CDR_MIME`]), with the [`DataMode`] and the ROS message type (`rosType`). Each MoQ frame
-//!   is one message payload, without a container.
+//!   is one message payload, without a container. JSON tracks are DEFLATE-compressed by the
+//!   transport (moq-lite track compression), which readers undo transparently.
 //! - **Capture times:** a root `moqros` section of the catalog can carry `captureOrigin`, the
 //!   capture time in µs that frame timestamp 0 maps to, in the publisher's clock (e.g. ROS time,
 //!   which may be sim time). It is republished whenever the timeline re-anchors. When the
