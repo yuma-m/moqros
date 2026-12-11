@@ -1,7 +1,7 @@
 //! MoQ plumbing shared by the image and data broadcasts: announcing a broadcast with its catalog,
 //! writing groups within moqros's limits, and reading a track group after group.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use hang::catalog::Catalog;
@@ -21,7 +21,6 @@ pub(crate) struct BroadcastWriter {
 	name: String,
 	route: moq_net::origin::Route,
 	catalog: moq_json::snapshot::Producer<MoqrosCatalog>,
-	created: Instant,
 	/// Start of the last catalog group, in ms: each one must start later.
 	last_catalog: Option<u64>,
 }
@@ -43,7 +42,6 @@ impl BroadcastWriter {
 			name: name.to_string(),
 			route,
 			catalog,
-			created: Instant::now(),
 			last_catalog: None,
 		})
 	}
@@ -65,19 +63,28 @@ impl BroadcastWriter {
 			.ok_or_else(|| Error::Moq(format!("track {name} already exists").into()))
 	}
 
-	/// Replace the catalog subscribers see. An unchanged catalog writes nothing.
-	pub(crate) fn publish_catalog(&mut self, catalog: &MoqrosCatalog) -> Result<()> {
-		let elapsed = u64::try_from(self.created.elapsed().as_millis()).unwrap_or(u64::MAX);
+	/// Replace the catalog subscribers see from media timestamp `pts` (µs) on, the time of the
+	/// first frame it describes. An unchanged catalog writes nothing.
+	pub(crate) fn publish_catalog(&mut self, catalog: &MoqrosCatalog, pts: u64) -> Result<()> {
+		let pts = pts / 1000;
 		// moq-net refuses a group that doesn't start after the previous one.
 		let start = match self.last_catalog {
-			Some(last) => elapsed.max(last + 1),
-			None => elapsed,
+			Some(last) => pts.max(last + 1),
+			None => pts,
 		};
 		let timestamp = moq_net::Timestamp::from_millis(start).map_err(|_| Error::Timestamp)?;
 		if self.catalog.update(catalog, timestamp).hang()?.is_some() {
 			self.last_catalog = Some(start);
 		}
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+impl BroadcastWriter {
+	/// Start of the last catalog group, in ms.
+	pub(crate) fn last_catalog(&self) -> Option<u64> {
+		self.last_catalog
 	}
 }
 
@@ -512,15 +519,14 @@ mod tests {
 		let origin = moq_tokio::origin::spawn();
 		let mut writer = BroadcastWriter::create(&origin, "camera").unwrap();
 		let mut catalog = MoqrosCatalog::default();
-		writer.publish_catalog(&catalog).unwrap();
-		let first = writer.last_catalog;
-		assert!(first.is_some());
+		writer.publish_catalog(&catalog, 0).unwrap();
+		assert_eq!(writer.last_catalog, Some(0));
 
-		writer.publish_catalog(&catalog).unwrap();
-		assert_eq!(writer.last_catalog, first);
+		writer.publish_catalog(&catalog, 5_000).unwrap();
+		assert_eq!(writer.last_catalog, Some(0));
 
 		catalog.ext.insert("moqros".into(), serde_json::json!({ "version": 1 }));
-		writer.publish_catalog(&catalog).unwrap();
-		assert!(writer.last_catalog > first);
+		writer.publish_catalog(&catalog, 5_000).unwrap();
+		assert_eq!(writer.last_catalog, Some(5));
 	}
 }

@@ -84,6 +84,7 @@
 //! - **Pixel formats:** see [`PixelFormat`]. An odd trailing row or column is cropped,
 //!   because 4:2:0 video needs even dimensions.
 //! - **Timestamps:** capture times become a µs timeline that starts at 0 for each broadcast.
+//!   Each catalog update is stamped with the media timestamp of the first frame it describes.
 //! - **Data broadcasts:** the catalog lists one track, [`DATA_TRACK`], in its `json` section
 //!   ([`DataFormat::Json`]) or its `binary` section ([`DataFormat::Cdr`], MIME type
 //!   [`CDR_MIME`]), with the [`DataMode`] and the ROS message type (`rosType`). Each MoQ frame
