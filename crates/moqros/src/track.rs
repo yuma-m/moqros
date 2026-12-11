@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use hang::catalog::Catalog;
 use moq_net::frame::Frame;
-use serde::Serialize;
 
 use crate::catalog::{MoqrosCatalog, MoqrosSection};
 use crate::error::Wrap;
@@ -21,7 +20,7 @@ pub(crate) const MAX_GROUP_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) struct BroadcastWriter {
 	name: String,
 	route: moq_net::origin::Route,
-	catalog: moq_net::track::Producer,
+	catalog: moq_json::snapshot::Producer<MoqrosCatalog>,
 	created: Instant,
 	/// Start of the last catalog group, in ms: each one must start later.
 	last_catalog: Option<u64>,
@@ -32,10 +31,14 @@ impl BroadcastWriter {
 	/// [`Self::announce`], so create its tracks first.
 	pub(crate) fn create(origin: &moq_net::origin::Producer, name: &str) -> Result<Self> {
 		let route = origin.route(name, moq_net::origin::RouteOptions::hidden()).moq()?;
-		let catalog = route
+		let track = route
 			.broadcast()
 			.create_track(Catalog::DEFAULT_NAME, Catalog::default_track_info())
 			.ok_or_else(|| Error::Moq(format!("track {} already exists", Catalog::DEFAULT_NAME).into()))?;
+		// Without deltas, each catalog is a whole JSON document in a group of its own, which every
+		// hang reader understands.
+		let catalog =
+			moq_json::snapshot::Producer::new(track, moq_json::snapshot::Config::default().with_deltas(false));
 		Ok(Self {
 			name: name.to_string(),
 			route,
@@ -62,20 +65,18 @@ impl BroadcastWriter {
 			.ok_or_else(|| Error::Moq(format!("track {name} already exists").into()))
 	}
 
-	/// Replace the catalog subscribers see.
-	pub(crate) fn publish_catalog<E: Serialize>(&mut self, catalog: &Catalog<E>) -> Result<()> {
+	/// Replace the catalog subscribers see. An unchanged catalog writes nothing.
+	pub(crate) fn publish_catalog(&mut self, catalog: &MoqrosCatalog) -> Result<()> {
 		let elapsed = u64::try_from(self.created.elapsed().as_millis()).unwrap_or(u64::MAX);
+		// moq-net refuses a group that doesn't start after the previous one.
 		let start = match self.last_catalog {
 			Some(last) => elapsed.max(last + 1),
 			None => elapsed,
 		};
-		self.last_catalog = Some(start);
 		let timestamp = moq_net::Timestamp::from_millis(start).map_err(|_| Error::Timestamp)?;
-		let group = self
-			.catalog
-			.append_group(Frame::new(timestamp, catalog.to_json().hang()?))
-			.moq()?;
-		group.finish().moq()?;
+		if self.catalog.update(catalog, timestamp).hang()?.is_some() {
+			self.last_catalog = Some(start);
+		}
 		Ok(())
 	}
 }
@@ -498,5 +499,28 @@ impl Frames {
 				}
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Republishing the same catalog writes no group; a changed one does.
+	#[tokio::test]
+	async fn unchanged_catalog_writes_nothing() {
+		let origin = moq_tokio::origin::spawn();
+		let mut writer = BroadcastWriter::create(&origin, "camera").unwrap();
+		let mut catalog = MoqrosCatalog::default();
+		writer.publish_catalog(&catalog).unwrap();
+		let first = writer.last_catalog;
+		assert!(first.is_some());
+
+		writer.publish_catalog(&catalog).unwrap();
+		assert_eq!(writer.last_catalog, first);
+
+		catalog.ext.insert("moqros".into(), serde_json::json!({ "version": 1 }));
+		writer.publish_catalog(&catalog).unwrap();
+		assert!(writer.last_catalog > first);
 	}
 }
