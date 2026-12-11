@@ -115,7 +115,7 @@ impl DataPublisher {
 		let catalog = catalog::data(&settings, &section)?;
 		let mut broadcast = BroadcastWriter::create(origin, name)?;
 		let track = broadcast.create_track(DATA_TRACK, track_info(settings.format))?;
-		broadcast.publish_catalog(&catalog)?;
+		broadcast.publish_catalog(&catalog, 0)?;
 		broadcast.announce()?;
 		tracing::info!(
 			broadcast = name,
@@ -176,7 +176,7 @@ impl DataPublisher {
 		if origin != self.section.capture_origin {
 			self.section.capture_origin = origin;
 			self.broadcast
-				.publish_catalog(&catalog::data(&self.settings, &self.section)?)?;
+				.publish_catalog(&catalog::data(&self.settings, &self.section)?, pts)?;
 		}
 		let timestamp = moq_net::Timestamp::from_micros(pts).map_err(|_| Error::Timestamp)?;
 		self.write(timestamp, payload.into())

@@ -170,6 +170,8 @@ pub struct ImagePublisher {
 	/// What the catalog's `moqros` section announces.
 	section: MoqrosSection,
 	clock: StreamClock,
+	/// Media timestamp of the last image, in µs.
+	last_pts: u64,
 }
 
 impl ImagePublisher {
@@ -225,6 +227,7 @@ impl ImagePublisher {
 			broadcast,
 			section: MoqrosSection::default(),
 			clock: StreamClock::default(),
+			last_pts: 0,
 		})
 	}
 
@@ -263,6 +266,7 @@ impl ImagePublisher {
 	pub fn publish(&mut self, image: &Image) -> Result<Published> {
 		let yuv = I420::from_image(image)?;
 		let pts = self.clock.micros(image.timestamp);
+		self.last_pts = pts;
 		let mut stale = self.update_capture_origin();
 		// Every rendition is encoded before the catalog is updated, so a new subscriber's first
 		// catalog lists all of them.
@@ -305,6 +309,7 @@ impl ImagePublisher {
 	/// once the group is full.
 	pub fn publish_encoded(&mut self, frame: &EncodedFrame) -> Result<Published> {
 		let pts = self.clock.micros(frame.timestamp);
+		self.last_pts = pts;
 		let stale = self.update_capture_origin();
 		if self.main_mut().update_rendition(frame) || stale {
 			self.publish_catalog()?;
@@ -332,7 +337,8 @@ impl ImagePublisher {
 		changed
 	}
 
-	/// Publish the catalog of the renditions sent so far, once there is one.
+	/// Publish the catalog of the renditions sent so far, once there is one, effective from the
+	/// last image.
 	fn publish_catalog(&mut self) -> Result<()> {
 		if self.tracks.iter().all(|track| track.rendition.is_none()) {
 			return Ok(());
@@ -343,7 +349,7 @@ impl ImagePublisher {
 				.filter_map(|track| Some((track.name.as_str(), track.rendition.as_ref()?, track.encoder.settings()))),
 			&self.section,
 		)?;
-		self.broadcast.publish_catalog(&catalog)
+		self.broadcast.publish_catalog(&catalog, self.last_pts)
 	}
 }
 
@@ -509,6 +515,34 @@ mod tests {
 		let published = publisher.publish_encoded(&frame(limit + 10, true)).unwrap();
 		assert_eq!(published, Published::Sent);
 		assert_eq!(publisher.main().writer.frames(), 1);
+	}
+
+	/// Catalog updates are stamped with the media timestamp of the frame they describe, also
+	/// after the capture clock jumps back.
+	#[tokio::test]
+	async fn catalog_follows_the_media_timeline() {
+		if !Codec::Vp8.is_available() {
+			return;
+		}
+		let mut publisher = publisher(EncoderSettings::default());
+		let mut send = |millis: u64, keyframe: bool, size: u32| {
+			let frame = EncodedFrame {
+				data: Bytes::from_static(&[0; 16]),
+				keyframe,
+				width: size,
+				height: size,
+				timestamp: Duration::from_millis(millis),
+				codec: Codec::Vp8,
+			};
+			publisher.publish_encoded(&frame).unwrap();
+			publisher.broadcast.last_catalog()
+		};
+		assert_eq!(send(10_000, true, 16), Some(0));
+		assert_eq!(send(10_033, false, 16), Some(0));
+		assert_eq!(send(10_066, true, 32), Some(66));
+		// A looping rosbag: the timeline continues at 66.001 ms and re-anchors.
+		assert_eq!(send(5_000, true, 32), Some(67));
+		assert_eq!(send(5_500, true, 16), Some(566));
 	}
 
 	/// Smaller renditions are encoded from scaled images into tracks of their own, and listed in
