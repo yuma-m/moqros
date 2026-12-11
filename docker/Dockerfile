@@ -39,7 +39,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
           target/release/image_source /usr/local/bin/
 
 FROM ros:${ROS_DISTRO}-ros-base AS ros
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libvpx9 libaom3 python3-numpy \
+# libvpx's soname differs per Ubuntu release, so install whichever runtime package libvpx-dev pulls in.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg libaom3 python3-numpy \
+       $(apt-cache depends libvpx-dev | awk '/Depends: libvpx[0-9]/ {print $2}') \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/moqros-pub /usr/local/bin/moqros-sub /usr/local/bin/moqros-bridge \
      /usr/local/bin/image_source /usr/local/bin/

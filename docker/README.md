@@ -4,7 +4,7 @@ Two end-to-end demos that only need Docker. They use the same ports, so run one 
 
 | File | What |
 | --- | --- |
-| `Dockerfile` | Stages for ROS 2 Jazzy + Rust (the bridges and the examples), moq-relay, and the web viewer. |
+| `Dockerfile` | Stages for ROS 2 + Rust (the bridges and the examples), moq-relay, and the web viewer. Jazzy by default; `--build-arg ROS_DISTRO=humble` or `lyrical` picks another distro. |
 | `compose.yml` | The [end-to-end sample](#end-to-end-sample). |
 | `teleop.compose.yml` | The [teleop demo](#teleop-demo). |
 | `relay.toml` | moq-relay config: self-signed certificate, anonymous publish and subscribe under `anon/`. |

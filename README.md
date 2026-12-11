@@ -30,7 +30,7 @@ subscribe to a broadcast, decode it, and republish it as a ROS topic.
 | [`examples/image_source`](examples/image_source/README.md) | Sample node that plays a video file (via ffmpeg) or a PNG/JPEG directory as an Image topic. |
 | [`examples/sim`](examples/sim/README.md) | `teleop_sim`, a tiny simulated robot (rclpy, numpy) for the teleop demo. |
 | [`examples/web`](examples/web/README.md) | Browser viewer (React, TypeScript, `@moq/watch`) for several video and data broadcasts. A hosted copy is at <https://yuma-m.github.io/moqros/>. |
-| [`docker/`](docker/README.md) | Dockerfile (ROS 2 Jazzy + Rust, moq-relay), the end-to-end sample, and the teleop demo. |
+| [`docker/`](docker/README.md) | Dockerfile (ROS 2 + Rust, moq-relay), the end-to-end sample, and the teleop demo. |
 
 ## Try it (Docker)
 
@@ -109,7 +109,8 @@ cargo llvm-cov -p moqros --html  # open target/llvm-cov/html/index.html
 ```
 
 The `ros` feature, `moqros-cli`, and `examples/image_source` need a sourced ROS 2 environment and libclang,
-because r2r generates its bindings at build time. Use the Docker `build` stage, or on a ROS machine:
+because r2r generates its bindings at build time. CI covers ROS 2 Humble, Jazzy, and Lyrical. Use the Docker
+`build` stage, or on a ROS machine:
 
 ```sh
 source /opt/ros/jazzy/setup.bash
