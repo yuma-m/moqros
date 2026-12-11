@@ -114,11 +114,7 @@ impl DataPublisher {
 		let section = MoqrosSection::default();
 		let catalog = catalog::data(&settings, &section)?;
 		let mut broadcast = BroadcastWriter::create(origin, name)?;
-		let info = moq_net::track::Info::default()
-			.with_priority(PRIORITY.text)
-			.with_timescale(moq_net::Timescale::MICRO)
-			.with_max_age(Some(MAX_AGE));
-		let track = broadcast.create_track(DATA_TRACK, info)?;
+		let track = broadcast.create_track(DATA_TRACK, track_info(settings.format))?;
 		broadcast.publish_catalog(&catalog)?;
 		broadcast.announce()?;
 		tracing::info!(
@@ -215,6 +211,19 @@ impl DataPublisher {
 	}
 }
 
+/// The data track's properties. JSON is small and repetitive, so the transport DEFLATEs it; CDR
+/// stays as is, since large binary messages (e.g. point clouds) would cost CPU for little gain.
+fn track_info(format: DataFormat) -> moq_net::track::Info {
+	let info = moq_net::track::Info::default()
+		.with_priority(PRIORITY.text)
+		.with_timescale(moq_net::Timescale::MICRO)
+		.with_max_age(Some(MAX_AGE));
+	match format {
+		DataFormat::Json => info.with_compression(moq_net::track::Compression::Deflate),
+		DataFormat::Cdr => info,
+	}
+}
+
 /// What the frame timestamps of a data broadcast count from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stamps {
@@ -297,6 +306,13 @@ mod tests {
 			mode,
 			ros_type: ros_type.map(String::from),
 		}
+	}
+
+	#[test]
+	fn only_json_is_compressed() {
+		use moq_net::track::Compression;
+		assert_eq!(track_info(DataFormat::Json).compression, Compression::Deflate);
+		assert_eq!(track_info(DataFormat::Cdr).compression, Compression::None);
 	}
 
 	/// A broadcast is stamped with send times or capture times, whichever its first message uses.
