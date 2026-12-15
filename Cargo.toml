@@ -29,7 +29,7 @@ aom-sys = "0.3.3"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
-# 0.25 needs Rust 1.92; 0.24 supports GStreamer 1.20 (Humble) through 1.28 (Lyrical).
+# 0.25 needs Rust 1.92 and supports GStreamer 1.20 (Humble) through 1.28 (Lyrical).
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
