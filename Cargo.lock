@@ -1262,9 +1262,9 @@ dependencies = [
 
 [[package]]
 name = "hang"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67557b5168e6d1a7677113ae86ea665ed3d8f2b247b908579926e8d208e7e692"
+checksum = "3e27dfa6985fae84240dc47a6fa83f4ad28417c228f414edf78311377007755b"
 dependencies = [
  "bytes",
  "derive_more",
@@ -1891,13 +1891,12 @@ dependencies = [
 
 [[package]]
 name = "kuic"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16ff0bb6da278f3265f8d4fb6bb42a4779826e338a0717088cdfe766e55361fd"
+checksum = "bb91099550d30371d1591f13ff294c77127f40dff4254532f4c935fa87495996"
 dependencies = [
  "bytes",
  "fastbloom",
- "indexmap 2.14.2",
  "kio",
  "kongest",
  "lru-slab",
@@ -2108,9 +2107,9 @@ dependencies = [
 
 [[package]]
 name = "moq-auth"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba8f697198c3d6bbd67a88dc45533e9013c36b211d219afdaf959777170609ec"
+checksum = "177109082452725063835bb7c5be4a691e01a4c287f56f600e8b946f38c282bc"
 dependencies = [
  "axum",
  "base64",
@@ -2143,9 +2142,9 @@ dependencies = [
 
 [[package]]
 name = "moq-json"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e632c20d82c2d7e6ccf81cc634d0da72576db26813d7de3a8e4d0f6fa9cb25d4"
+checksum = "e95166a0b38a1b40c173b20a77a7a09ae746410d5b63d166befa52c42a001665"
 dependencies = [
  "bytes",
  "kio",
@@ -2170,9 +2169,9 @@ dependencies = [
 
 [[package]]
 name = "moq-net"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a60057c88d09604b2028080c38592ca04845dac6cc946caf196307766451cda"
+checksum = "260d4fe0fef637f623df9ed7329d0bd4631093c49e02cf1b1f4c97a4576403f9"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -2193,9 +2192,9 @@ dependencies = [
 
 [[package]]
 name = "moq-tokio"
-version = "0.22.2"
+version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d7201bdf566b12e26a6637052a8be08b4f64278a8e5d602153aecb3224064c2"
+checksum = "d1e3f37b386e75ca654e3adfd9640d8f5af0f87476942c2bde9cbb32d2ce17be"
 dependencies = [
  "bytes",
  "dns-lookup",
@@ -2747,9 +2746,9 @@ dependencies = [
 
 [[package]]
 name = "qmux"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a598d12c553068a8db4464ea0f69e847e8a1e555b1715de3082e15334dbdab44"
+checksum = "a42b4aac25dab2d7946f9b488bc5cd07c3fab0777295cb259e430d9725c0b541"
 dependencies = [
  "bytes",
  "futures",
