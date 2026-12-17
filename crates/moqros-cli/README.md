@@ -96,7 +96,8 @@ VP8 is always available.
   while the QUIC connection to the relay can't carry it, following the congestion controller's send-rate
   estimate split among the subscribed renditions, and raises it back toward `--bitrate` (or a rendition's own
   bitrate), which it never exceeds. Drops apply at once, raises climb by at most 25% per second, and moves under
-  5% are ignored; H.264 and hardware encoders restart with a keyframe on each change. With renditions, a higher
+  5% are ignored. H.264 and hardware encoders restart with a keyframe on each change, so they take raises at
+  most once per keyframe interval. With renditions, a higher
   one pauses while the bandwidth suits the next lower one better, and resumes once it clears that again. Over a
   WebSocket fallback there is no estimate, and the bitrate stays as configured. A `bitrate` set at runtime
   becomes the new ceiling.

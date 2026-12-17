@@ -133,6 +133,10 @@ impl EncoderBackend for Vp8Encoder {
 		Ok(true)
 	}
 
+	fn adjusts_bitrate_in_place(&self) -> bool {
+		true
+	}
+
 	fn encode(&mut self, frame: &I420, pts: u64, force_keyframe: bool) -> Result<Option<EncodedChunk>> {
 		// libvpx reads a whole picture of the configured size from the frame's buffer.
 		if (frame.width(), frame.height()) != (self.width as usize, self.height as usize) {

@@ -134,7 +134,8 @@ impl From<EncoderSettings> for ImageBroadcastSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Published {
-	/// The picture was written to the full-size rendition.
+	/// The picture was written to the full-size rendition, or, while the
+	/// [adaptive bitrate](EncoderSettings::adaptive_bitrate) pauses that one, to a smaller one.
 	Sent,
 	/// Nothing reached the full-size rendition: the encoder dropped the image (e.g. to hold its
 	/// bitrate), or the group was full and the next keyframe has to open a new one.
@@ -218,6 +219,9 @@ impl ImagePublisher {
 				ceiling,
 				adaptive,
 				disabled: false,
+				skipped: false,
+				pending_raise: None,
+				last_change: None,
 			})
 		};
 		let mut tracks = vec![track(VIDEO_TRACK.to_string(), encoder.clone(), None)?];
@@ -290,9 +294,15 @@ impl ImagePublisher {
 		self.update_policies();
 	}
 
-	/// Point each adaptive rendition's policy at its ceiling, and at the next lower rendition's.
+	/// Point each adaptive rendition's policy at its ceiling, and at the next lower rendition's
+	/// among those being sent.
 	fn update_policies(&mut self) {
-		let ceilings: Vec<u32> = self.tracks.iter().map(|track| track.ceiling).collect();
+		let ceilings: Vec<u32> = self
+			.tracks
+			.iter()
+			.filter(|track| !track.skipped && !track.disabled)
+			.map(|track| track.ceiling)
+			.collect();
 		for track in &mut self.tracks {
 			let Some(adaptive) = &mut track.adaptive else { continue };
 			let lower = ceilings
@@ -331,6 +341,7 @@ impl ImagePublisher {
 		// catalog lists all of them.
 		let mut frames = Vec::with_capacity(self.tracks.len());
 		let now = Instant::now();
+		self.update_policies();
 		for track in &mut self.tracks {
 			track.adapt(now)?;
 			if track.disabled {
@@ -338,7 +349,9 @@ impl ImagePublisher {
 				frames.push(None);
 				continue;
 			}
-			let frame = match track.encode(&yuv, image.timestamp)? {
+			let encoded = track.encode(&yuv, image.timestamp)?;
+			track.skipped = matches!(encoded, Encoded::Skipped);
+			let frame = match encoded {
 				Encoded::Frame(frame) => {
 					stale |= track.update_rendition(&frame);
 					Some(frame)
@@ -355,12 +368,13 @@ impl ImagePublisher {
 		if stale {
 			self.publish_catalog()?;
 		}
-		// The full-size rendition comes first.
+		// The full-size rendition comes first; while it is paused, any other stands in for it.
+		let main_paused = self.main().disabled;
 		let mut published = Published::Dropped;
 		for (index, (track, frame)) in self.tracks.iter_mut().zip(&frames).enumerate() {
 			if let Some(frame) = frame
 				&& track.write(frame, pts)?
-				&& index == 0
+				&& (index == 0 || main_paused)
 			{
 				published = Published::Sent;
 			}
@@ -441,6 +455,12 @@ struct VideoTrack {
 	adaptive: Option<Adaptive>,
 	/// The adaptive bitrate stopped this rendition, in favour of a lower one.
 	disabled: bool,
+	/// The last image was no taller than this rendition.
+	skipped: bool,
+	/// A raise the encoder waits for, since it restarts on every change; see [`Self::adapt`].
+	pending_raise: Option<u32>,
+	/// When the adaptive bitrate last changed the encoder's bitrate.
+	last_change: Option<Instant>,
 }
 
 /// What an adaptive bitrate follows.
@@ -471,17 +491,18 @@ impl VideoTrack {
 	}
 
 	/// Follow the bandwidth estimate observed at `now`, if the bitrate is adaptive.
+	///
+	/// An encoder that restarts with a keyframe on every bitrate change takes raises at most once
+	/// per keyframe interval, so climbing back doesn't flood the uplink with keyframes. Drops still
+	/// apply at once.
 	fn adapt(&mut self, now: Instant) -> Result<()> {
 		let Some(adaptive) = &mut self.adaptive else {
 			return Ok(());
 		};
 		adaptive.control.set_probed(adaptive.slice.probed());
 		let estimate = adaptive.reservation.rate().map(Rate::as_bps);
-		let Some(target) = adaptive.control.update(estimate, now) else {
-			return Ok(());
-		};
-		match target {
-			rate::Target::Enabled(bitrate) => {
+		match adaptive.control.update(estimate, now) {
+			Some(rate::Target::Enabled(bitrate)) => {
 				let bitrate = u32::try_from(bitrate).unwrap_or(u32::MAX).min(self.ceiling);
 				if std::mem::take(&mut self.disabled) {
 					tracing::info!(
@@ -491,18 +512,14 @@ impl VideoTrack {
 						"resuming video rendition"
 					);
 					self.encoder.force_keyframe();
+					self.change_bitrate(bitrate, now);
+				} else if bitrate > self.encoder.settings().bitrate && self.raise_waits(now) {
+					self.pending_raise = Some(bitrate);
 				} else {
-					tracing::debug!(
-						broadcast = self.broadcast,
-						track = self.name,
-						bitrate,
-						estimate,
-						"adapting the video bitrate"
-					);
+					self.change_bitrate(bitrate, now);
 				}
-				self.set_bitrate(bitrate);
 			}
-			rate::Target::Disabled => {
+			Some(rate::Target::Disabled) => {
 				tracing::info!(
 					broadcast = self.broadcast,
 					track = self.name,
@@ -510,10 +527,41 @@ impl VideoTrack {
 					"pausing video rendition for a lower one"
 				);
 				self.disabled = true;
+				self.pending_raise = None;
 				self.writer.finish_group()?;
+			}
+			None => {
+				if self.pending_raise.is_some() && !self.raise_waits(now) {
+					let bitrate = self.pending_raise.take().unwrap_or(self.ceiling);
+					self.change_bitrate(bitrate, now);
+				}
 			}
 		}
 		Ok(())
+	}
+
+	/// Whether a raise at `now` has to wait for the encoder's next keyframe interval.
+	fn raise_waits(&self, now: Instant) -> bool {
+		self.encoder.restarts_for_bitrate()
+			&& self
+				.last_change
+				.is_some_and(|last| now.saturating_duration_since(last) < self.encoder.settings().keyframe_interval)
+	}
+
+	/// Apply a bitrate the adaptive bitrate chose at `now`.
+	fn change_bitrate(&mut self, bitrate: u32, now: Instant) {
+		self.pending_raise = None;
+		if bitrate == self.encoder.settings().bitrate {
+			return;
+		}
+		tracing::debug!(
+			broadcast = self.broadcast,
+			track = self.name,
+			bitrate,
+			"adapting the video bitrate"
+		);
+		self.set_bitrate(bitrate);
+		self.last_change = Some(now);
 	}
 
 	/// Encode `yuv`, scaled down to this rendition's height.
@@ -827,5 +875,28 @@ mod tests {
 		publisher.set_bitrate(600_000);
 		assert_eq!(publisher.configured_bitrate(), 600_000);
 		assert_eq!(publish(&mut publisher, 3), [500_000, 300_000]);
+	}
+
+	/// A rendition taller than the images sends nothing, so the full-size one never pauses for it.
+	#[tokio::test]
+	async fn skipped_rendition_is_no_lower_rendition() {
+		if !Codec::Vp8.is_available() {
+			return;
+		}
+		let settings = ImageBroadcastSettings {
+			encoder: EncoderSettings::default()
+				.with_codec(Codec::Vp8)
+				.with_adaptive_bitrate(true),
+			renditions: vec![RenditionSettings::new(720, 1_000_000)],
+		};
+		let mut publisher = ImagePublisher::new(&moq_tokio::origin::spawn(), "camera", settings).unwrap();
+		let lower = |publisher: &ImagePublisher| publisher.tracks[0].adaptive.as_ref().unwrap().control.policy().lower;
+		assert_eq!(lower(&publisher), Some(1_000_000));
+		for t in 0..2 {
+			publisher
+				.publish(&crate::codec::tests::test_pattern(32, 24, t))
+				.unwrap();
+		}
+		assert_eq!(lower(&publisher), None);
 	}
 }

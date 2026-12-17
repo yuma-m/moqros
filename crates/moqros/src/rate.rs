@@ -15,6 +15,10 @@ const HYSTERESIS: u64 = 20;
 /// undershooting an opening one costs a few seconds of lower quality.
 const RAMP: Duration = Duration::from_secs(4);
 
+/// How long a resumed rendition keeps going before it may pause again, so an estimate hovering
+/// around the band boundary doesn't flap it on and off.
+const RESUME_HOLD: Duration = RAMP;
+
 /// How an estimate maps onto a target bitrate, in bit/s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
@@ -73,6 +77,8 @@ pub(crate) struct Control {
 	probed: bool,
 	/// When the target last moved, anchoring the [`RAMP`] limit.
 	applied: Option<Instant>,
+	/// When the rendition last resumed, anchoring [`RESUME_HOLD`].
+	resumed: Option<Instant>,
 }
 
 impl Control {
@@ -84,7 +90,13 @@ impl Control {
 			enabled: true,
 			probed: false,
 			applied: None,
+			resumed: None,
 		}
+	}
+
+	#[cfg(test)]
+	pub(crate) fn policy(&self) -> Policy {
+		self.policy
 	}
 
 	#[cfg(test)]
@@ -112,13 +124,26 @@ impl Control {
 		}
 	}
 
+	fn resume(&mut self, now: Instant) {
+		self.enabled = true;
+		self.applied = Some(now);
+		self.resumed = Some(now);
+	}
+
 	/// Feed the estimate observed at `now`, returning the new target when it moved enough to be
 	/// worth applying.
 	///
 	/// A `None` estimate holds the current target: losing the estimate is not evidence that the
-	/// uplink got better.
+	/// uplink got better. A paused rendition resumes, though, since without an estimate nothing
+	/// could ever resume it.
 	pub(crate) fn update(&mut self, estimate: Option<u64>, now: Instant) -> Option<Target> {
-		let estimate = estimate?;
+		let Some(estimate) = estimate else {
+			if self.enabled {
+				return None;
+			}
+			self.resume(now);
+			return Some(Target::Enabled(self.target));
+		};
 		let min = self.policy.min.min(self.policy.max);
 		let desired = estimate.clamp(min, self.policy.max);
 		let boundary = self.policy.boundary().filter(|_| self.probed);
@@ -139,9 +164,8 @@ impl Control {
 				// Nothing probes for it any more, so follow the grant like any rendition.
 				None => desired,
 			};
-			self.enabled = true;
 			self.target = resume;
-			self.applied = Some(now);
+			self.resume(now);
 			return Some(Target::Enabled(resume));
 		}
 
@@ -159,11 +183,13 @@ impl Control {
 		// A suppressed move leaves `applied` alone, so the ramp allowance keeps growing until a
 		// raise clears the deadband. A raise landing on the configured ceiling is exempt, or a
 		// target that came within the deadband of it could never get back.
-		let disable = boundary.is_some_and(|boundary| desired < boundary);
+		let holding = self
+			.resumed
+			.is_some_and(|resumed| now.saturating_duration_since(resumed) < RESUME_HOLD);
+		let disable = !holding && boundary.is_some_and(|boundary| desired < boundary);
 		let under = boundary.is_some_and(|boundary| self.target < boundary);
 		let settling = next > self.target && next == self.policy.max;
-		let over = self.target > self.policy.max;
-		let suppressed = next == self.target || (!settling && !over && next.abs_diff(self.target) < band(self.target));
+		let suppressed = next == self.target || (!settling && next.abs_diff(self.target) < band(self.target));
 		if suppressed && !(disable && under) {
 			return None;
 		}
@@ -296,6 +322,45 @@ mod tests {
 			control.update(Some(5_000_000), after(start, 300)),
 			Some(Target::Enabled(3_333_333))
 		);
+	}
+
+	/// A resumed rendition keeps going for a while, even on a grant just under the boundary.
+	#[test]
+	fn resumed_rendition_does_not_flap() {
+		let mut control = Control::new(Policy::new(5_000_000).with_lower(Some(2_500_000)));
+		control.set_probed(true);
+		let start = Instant::now();
+		assert_eq!(control.update(Some(3_000_000), start), Some(Target::Disabled));
+		assert_eq!(
+			control.update(Some(3_600_000), after(start, 100)),
+			Some(Target::Enabled(3_333_333))
+		);
+		assert_eq!(
+			control.update(Some(3_000_000), after(start, 200)),
+			Some(Target::Enabled(3_000_000))
+		);
+		assert_eq!(
+			control.update(Some(3_000_000), after(start, 4_200)),
+			Some(Target::Disabled)
+		);
+	}
+
+	/// Without an estimate, nothing could resume a paused rendition, so it resumes at once.
+	#[test]
+	fn paused_rendition_resumes_without_an_estimate() {
+		let mut control = Control::new(Policy::new(5_000_000).with_lower(Some(2_500_000)));
+		control.set_probed(true);
+		let start = Instant::now();
+		control.update(Some(4_000_000), start).unwrap();
+		assert_eq!(
+			control.update(Some(3_000_000), after(start, 100)),
+			Some(Target::Disabled)
+		);
+		assert_eq!(
+			control.update(None, after(start, 200)),
+			Some(Target::Enabled(4_000_000))
+		);
+		assert_eq!(control.update(None, after(start, 300)), None);
 	}
 
 	#[test]
