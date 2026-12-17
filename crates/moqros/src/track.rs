@@ -115,6 +115,11 @@ impl GroupWriter {
 		}
 	}
 
+	/// Whether, and with what priority, the track is subscribed to.
+	pub(crate) fn demand(&self) -> moq_net::track::Demand {
+		self.track.demand()
+	}
+
 	/// Finish the open group, if any, and start a new one with the next frame.
 	pub(crate) fn start_group(&mut self) -> Result<()> {
 		self.finish_group()?;

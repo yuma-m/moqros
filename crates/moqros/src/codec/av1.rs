@@ -144,6 +144,10 @@ impl EncoderBackend for Av1Encoder {
 		Ok(true)
 	}
 
+	fn adjusts_bitrate_in_place(&self) -> bool {
+		true
+	}
+
 	fn encode(&mut self, frame: &I420, pts: u64, force_keyframe: bool) -> Result<Option<EncodedChunk>> {
 		// libaom reads a whole picture of the configured size from the frame's buffer.
 		if (frame.width(), frame.height()) != (self.width as usize, self.height as usize) {

@@ -86,7 +86,7 @@ where
 {
 	let RosSource { topic, qos } = source;
 	let mut stream = node.subscribe::<M>(&topic, qos)?;
-	let (bitrate_control, mut bitrate) = BitrateControl::new(broadcast.settings().bitrate);
+	let (bitrate_control, mut bitrate) = BitrateControl::new(broadcast.configured_bitrate());
 
 	let bridge = Bridge::spawn(|stats| async move {
 		let slot = Arc::new(LatestSlot::<M>::default());

@@ -115,6 +115,7 @@ mod error;
 mod image;
 mod names;
 mod publisher;
+mod rate;
 mod subscriber;
 mod track;
 

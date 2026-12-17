@@ -149,6 +149,15 @@ pub struct EncoderSettings {
 	pub threads: u16,
 	/// Whether to encode on a hardware encoder.
 	pub hardware: Hardware,
+	/// Lower the bitrate of a [published](crate::ImagePublisher) broadcast while the connection to
+	/// the relay can't carry it, and raise it back as far as the configured bitrate when it can.
+	///
+	/// Follows the send-rate estimate of QUIC's congestion controller, which a WebSocket
+	/// connection doesn't have. Drops apply at once, raises climb at 25% per second, and moves under
+	/// 5% are ignored. H.264 and hardware encoders restart with a keyframe on each change, so they
+	/// take raises at most once per keyframe interval. With several renditions, a higher one stops
+	/// while the bandwidth suits a lower one better.
+	pub adaptive_bitrate: bool,
 }
 
 impl Default for EncoderSettings {
@@ -160,6 +169,7 @@ impl Default for EncoderSettings {
 			keyframe_interval: Duration::from_secs(2),
 			threads: 0,
 			hardware: Hardware::default(),
+			adaptive_bitrate: false,
 		}
 	}
 }
@@ -198,6 +208,12 @@ impl EncoderSettings {
 	/// Set [`EncoderSettings::hardware`].
 	pub fn with_hardware(mut self, hardware: Hardware) -> Self {
 		self.hardware = hardware;
+		self
+	}
+
+	/// Set [`EncoderSettings::adaptive_bitrate`].
+	pub fn with_adaptive_bitrate(mut self, adaptive_bitrate: bool) -> Self {
+		self.adaptive_bitrate = adaptive_bitrate;
 		self
 	}
 
@@ -300,6 +316,12 @@ pub(crate) trait EncoderBackend: Send {
 	fn set_bitrate(&mut self, bitrate: u32) -> Result<bool> {
 		let _ = bitrate;
 		Ok(false)
+	}
+
+	/// Whether [`set_bitrate`](Self::set_bitrate) changes the bitrate without recreating the
+	/// backend.
+	fn adjusts_bitrate_in_place(&self) -> bool {
+		false
 	}
 }
 
@@ -415,6 +437,13 @@ impl Encoder {
 				self.active = None;
 			}
 		}
+	}
+
+	/// Whether [`Self::set_bitrate`] recreates the running encoder, starting with a keyframe.
+	pub(crate) fn restarts_for_bitrate(&self) -> bool {
+		self.active
+			.as_ref()
+			.is_some_and(|active| !active.backend.adjusts_bitrate_in_place())
 	}
 
 	/// Request that the next frame is encoded as a keyframe.
