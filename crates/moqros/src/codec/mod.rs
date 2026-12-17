@@ -149,6 +149,14 @@ pub struct EncoderSettings {
 	pub threads: u16,
 	/// Whether to encode on a hardware encoder.
 	pub hardware: Hardware,
+	/// Lower the bitrate of a [published](crate::ImagePublisher) broadcast while the connection to
+	/// the relay can't carry it, and raise it back as far as the configured bitrate when it can.
+	///
+	/// Follows the send-rate estimate of QUIC's congestion controller, which a WebSocket
+	/// connection doesn't have. Drops apply at once, raises climb at 25% per second, and moves under
+	/// 5% are ignored. H.264 and hardware encoders restart with a keyframe on each change. With
+	/// several renditions, a higher one stops while the bandwidth suits a lower one better.
+	pub adaptive_bitrate: bool,
 }
 
 impl Default for EncoderSettings {
@@ -160,6 +168,7 @@ impl Default for EncoderSettings {
 			keyframe_interval: Duration::from_secs(2),
 			threads: 0,
 			hardware: Hardware::default(),
+			adaptive_bitrate: false,
 		}
 	}
 }
@@ -198,6 +207,12 @@ impl EncoderSettings {
 	/// Set [`EncoderSettings::hardware`].
 	pub fn with_hardware(mut self, hardware: Hardware) -> Self {
 		self.hardware = hardware;
+		self
+	}
+
+	/// Set [`EncoderSettings::adaptive_bitrate`].
+	pub fn with_adaptive_bitrate(mut self, adaptive_bitrate: bool) -> Self {
+		self.adaptive_bitrate = adaptive_bitrate;
 		self
 	}
 

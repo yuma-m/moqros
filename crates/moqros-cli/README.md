@@ -92,6 +92,14 @@ VP8 is always available.
   rendition skip it. Browsers pick a rendition themselves; `moqros-sub --max-height 480` (or `max_height=`)
   republishes the largest rendition at most 480 rows tall instead of the largest. Each rendition costs one more
   encode per image, and `bitrate` changes at runtime only apply to the full-size one.
+- **Adaptive bitrate:** `moqros-pub --adaptive-bitrate` (or `adaptive_bitrate:=true`) lowers each video's bitrate
+  while the QUIC connection to the relay can't carry it, following the congestion controller's send-rate
+  estimate split among the subscribed renditions, and raises it back toward `--bitrate` (or a rendition's own
+  bitrate), which it never exceeds. Drops apply at once, raises climb by at most 25% per second, and moves under
+  5% are ignored; H.264 and hardware encoders restart with a keyframe on each change. With renditions, a higher
+  one pauses while the bandwidth suits the next lower one better, and resumes once it clears that again. Over a
+  WebSocket fallback there is no estimate, and the bitrate stays as configured. A `bitrate` set at runtime
+  becomes the new ceiling.
 - **Hardware encoding:** built with the `hw` feature, `moqros-pub` encodes on a GPU through GStreamer when it
   can (`--hw auto`, the default): VA-API on Intel and AMD GPUs, and NVENC on NVIDIA GPUs, for each codec the GPU
   supports (H.264 on most, AV1 on recent ones, VP8 on few). It tries each known encoder element and keeps the

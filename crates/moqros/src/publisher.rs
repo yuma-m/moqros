@@ -1,15 +1,17 @@
 //! Publish images to a MoQ relay as hang (WebCodecs-compatible) VP8, H.264, or AV1 broadcasts,
 //! and other messages as hang data broadcasts.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hang::catalog::PRIORITY;
+use moq_net::bandwidth::{self, Allocator, Rate, Reservation};
 
 use crate::catalog::{self, MoqrosSection, Rendition, VIDEO_TRACK};
 use crate::clock::StreamClock;
 use crate::codec::{EncodedFrame, Encoder, EncoderSettings};
 use crate::convert::I420;
 use crate::data::{DataPublisher, DataSettings};
+use crate::rate;
 use crate::track::{BroadcastWriter, GroupWriter};
 use crate::{ClientConfig, Error, Image, Result, Session};
 
@@ -68,7 +70,7 @@ impl Publisher {
 		name: &str,
 		settings: impl Into<ImageBroadcastSettings>,
 	) -> Result<ImagePublisher> {
-		ImagePublisher::new(&self.origin, name, settings)
+		ImagePublisher::with_allocator(&self.origin, name, settings, &self.session.allocator())
 	}
 
 	/// Create and announce a broadcast named `name` that carries messages in a data track.
@@ -175,23 +177,47 @@ pub struct ImagePublisher {
 }
 
 impl ImagePublisher {
+	#[cfg(test)]
 	pub(crate) fn new(
 		origin: &moq_net::origin::Producer,
 		name: &str,
 		settings: impl Into<ImageBroadcastSettings>,
 	) -> Result<Self> {
+		Self::with_allocator(origin, name, settings, &Allocator::unlimited())
+	}
+
+	/// Like [`Self::new`], with an adaptive bitrate following `allocator`'s estimate.
+	pub(crate) fn with_allocator(
+		origin: &moq_net::origin::Producer,
+		name: &str,
+		settings: impl Into<ImageBroadcastSettings>,
+		allocator: &Allocator,
+	) -> Result<Self> {
 		let ImageBroadcastSettings { encoder, renditions } = settings.into();
 		let broadcast = BroadcastWriter::create(origin, name)?;
 		let track = |track_name: String, settings: EncoderSettings, height| -> Result<VideoTrack> {
+			let writer =
+				GroupWriter::new(broadcast.create_track(&track_name, hang::container::track_info(PRIORITY.video))?);
+			let ceiling = settings.bitrate;
+			let adaptive = settings.adaptive_bitrate.then(|| {
+				let reservation = allocator.reserve(&writer.demand(), Rate::from_bps(ceiling.into()));
+				Adaptive {
+					slice: reservation.consume(),
+					reservation,
+					control: rate::Control::new(rate::Policy::new(ceiling.into())),
+				}
+			});
 			Ok(VideoTrack {
 				broadcast: name.to_string(),
-				writer: GroupWriter::new(
-					broadcast.create_track(&track_name, hang::container::track_info(PRIORITY.video))?,
-				),
+				writer,
 				encoder: Encoder::new(settings)?,
 				name: track_name,
 				height,
 				rendition: None,
+				bitrate_changed: false,
+				ceiling,
+				adaptive,
+				disabled: false,
 			})
 		};
 		let mut tracks = vec![track(VIDEO_TRACK.to_string(), encoder.clone(), None)?];
@@ -222,13 +248,15 @@ impl ImagePublisher {
 			renditions = tracks.len(),
 			"announced image broadcast"
 		);
-		Ok(Self {
+		let mut publisher = Self {
 			tracks,
 			broadcast,
 			section: MoqrosSection::default(),
 			clock: StreamClock::default(),
 			last_pts: 0,
-		})
+		};
+		publisher.update_policies();
+		Ok(publisher)
 	}
 
 	/// Broadcast name, relative to the relay URL.
@@ -236,15 +264,46 @@ impl ImagePublisher {
 		self.broadcast.name()
 	}
 
-	/// The encoder settings of the full-size rendition, with the bitrate last set.
+	/// The encoder settings of the full-size rendition, with the bitrate it encodes at now. With
+	/// an [adaptive bitrate](EncoderSettings::adaptive_bitrate), that is at most the
+	/// [configured one](Self::configured_bitrate).
 	pub fn settings(&self) -> &EncoderSettings {
 		self.main().encoder.settings()
 	}
 
+	/// The bitrate last configured for the full-size rendition, at creation or by
+	/// [`Self::set_bitrate`].
+	pub fn configured_bitrate(&self) -> u32 {
+		self.main().ceiling
+	}
+
 	/// Aim for `bitrate` bit/s in the full-size rendition from the next image on; see
-	/// [`Encoder::set_bitrate`]. The catalog announces it from the next keyframe.
+	/// [`Encoder::set_bitrate`]. The catalog announces it from the next keyframe. With an
+	/// [adaptive bitrate](EncoderSettings::adaptive_bitrate), this is the most it rises to.
 	pub fn set_bitrate(&mut self, bitrate: u32) {
-		self.main_mut().set_bitrate(bitrate);
+		let main = self.main_mut();
+		main.ceiling = bitrate;
+		if let Some(adaptive) = &main.adaptive {
+			adaptive.reservation.update(Rate::from_bps(bitrate.into()));
+		}
+		main.set_bitrate(bitrate);
+		self.update_policies();
+	}
+
+	/// Point each adaptive rendition's policy at its ceiling, and at the next lower rendition's.
+	fn update_policies(&mut self) {
+		let ceilings: Vec<u32> = self.tracks.iter().map(|track| track.ceiling).collect();
+		for track in &mut self.tracks {
+			let Some(adaptive) = &mut track.adaptive else { continue };
+			let lower = ceilings
+				.iter()
+				.copied()
+				.filter(|&ceiling| ceiling < track.ceiling)
+				.max();
+			adaptive
+				.control
+				.set_policy(rate::Policy::new(track.ceiling.into()).with_lower(lower.map(u64::from)));
+		}
 	}
 
 	/// Announce `frame_id` (e.g. the ROS `header.frame_id` of the images) in the catalog, so
@@ -271,7 +330,14 @@ impl ImagePublisher {
 		// Every rendition is encoded before the catalog is updated, so a new subscriber's first
 		// catalog lists all of them.
 		let mut frames = Vec::with_capacity(self.tracks.len());
+		let now = Instant::now();
 		for track in &mut self.tracks {
+			track.adapt(now)?;
+			if track.disabled {
+				stale |= track.rendition.take().is_some();
+				frames.push(None);
+				continue;
+			}
 			let frame = match track.encode(&yuv, image.timestamp)? {
 				Encoded::Frame(frame) => {
 					stale |= track.update_rendition(&frame);
@@ -304,6 +370,9 @@ impl ImagePublisher {
 
 	/// Send an already encoded frame of the full-size rendition (VP8, Annex-B H.264 with SPS/PPS
 	/// inline in keyframes, or an AV1 temporal unit with the sequence header in keyframes).
+	///
+	/// The [adaptive bitrate](EncoderSettings::adaptive_bitrate) doesn't apply: the bitrate is
+	/// up to whoever encoded the frame.
 	///
 	/// A delta frame is [dropped](Published::Dropped) while no keyframe has opened a group, or
 	/// once the group is full.
@@ -365,6 +434,22 @@ struct VideoTrack {
 	/// What the catalog announces; `None` while nothing was sent yet (or since the rendition
 	/// was last skipped).
 	rendition: Option<Rendition>,
+	/// The bitrate changed since the catalog last announced it.
+	bitrate_changed: bool,
+	/// The configured bitrate, which an adaptive bitrate never exceeds.
+	ceiling: u32,
+	adaptive: Option<Adaptive>,
+	/// The adaptive bitrate stopped this rendition, in favour of a lower one.
+	disabled: bool,
+}
+
+/// What an adaptive bitrate follows.
+struct Adaptive {
+	/// This rendition's claim on the connection's bandwidth, held while it is published.
+	reservation: Reservation,
+	/// This rendition's slice of the bandwidth estimate.
+	slice: bandwidth::Consumer,
+	control: rate::Control,
 }
 
 /// What a [`VideoTrack`] made of one image.
@@ -381,8 +466,54 @@ impl VideoTrack {
 		if bitrate != self.encoder.settings().bitrate {
 			self.encoder.set_bitrate(bitrate);
 			// Republished with the next keyframe.
-			self.rendition = None;
+			self.bitrate_changed = true;
 		}
+	}
+
+	/// Follow the bandwidth estimate observed at `now`, if the bitrate is adaptive.
+	fn adapt(&mut self, now: Instant) -> Result<()> {
+		let Some(adaptive) = &mut self.adaptive else {
+			return Ok(());
+		};
+		adaptive.control.set_probed(adaptive.slice.probed());
+		let estimate = adaptive.reservation.rate().map(Rate::as_bps);
+		let Some(target) = adaptive.control.update(estimate, now) else {
+			return Ok(());
+		};
+		match target {
+			rate::Target::Enabled(bitrate) => {
+				let bitrate = u32::try_from(bitrate).unwrap_or(u32::MAX).min(self.ceiling);
+				if std::mem::take(&mut self.disabled) {
+					tracing::info!(
+						broadcast = self.broadcast,
+						track = self.name,
+						bitrate,
+						"resuming video rendition"
+					);
+					self.encoder.force_keyframe();
+				} else {
+					tracing::debug!(
+						broadcast = self.broadcast,
+						track = self.name,
+						bitrate,
+						estimate,
+						"adapting the video bitrate"
+					);
+				}
+				self.set_bitrate(bitrate);
+			}
+			rate::Target::Disabled => {
+				tracing::info!(
+					broadcast = self.broadcast,
+					track = self.name,
+					estimate,
+					"pausing video rendition for a lower one"
+				);
+				self.disabled = true;
+				self.writer.finish_group()?;
+			}
+		}
+		Ok(())
 	}
 
 	/// Encode `yuv`, scaled down to this rendition's height.
@@ -405,8 +536,9 @@ impl VideoTrack {
 			return false;
 		}
 		let rendition = Rendition::of_keyframe(frame);
+		let bitrate_changed = std::mem::take(&mut self.bitrate_changed);
 		if self.rendition.as_ref() == Some(&rendition) {
-			return false;
+			return bitrate_changed;
 		}
 		tracing::info!(
 			broadcast = self.broadcast,
@@ -638,5 +770,62 @@ mod tests {
 			ImagePublisher::new(&origin, "b", settings(&[360, 361])),
 			Err(Error::InvalidSettings(_))
 		));
+	}
+
+	/// An adaptive bitrate follows the connection's estimate, split among the renditions, and never
+	/// rises above the configured bitrate.
+	#[tokio::test]
+	async fn adaptive_bitrate_follows_the_estimate() {
+		if !Codec::Vp8.is_available() {
+			return;
+		}
+		let estimate = bandwidth::Producer::new();
+		let allocator = Allocator::new(estimate.consume());
+		let settings = ImageBroadcastSettings {
+			encoder: EncoderSettings::default()
+				.with_codec(Codec::Vp8)
+				.with_bitrate(2_000_000)
+				.with_adaptive_bitrate(true),
+			renditions: vec![RenditionSettings::new(12, 300_000)],
+		};
+		let origin = moq_tokio::origin::spawn();
+		let mut publisher = ImagePublisher::with_allocator(&origin, "camera", settings, &allocator).unwrap();
+		// Only subscribed renditions claim a share of the estimate.
+		let broadcast = origin.consume().request("camera", None).await.unwrap();
+		let mut subscriptions = Vec::new();
+		for track in ["video", "video_12p"] {
+			subscriptions.push(
+				broadcast
+					.track(track)
+					.unwrap()
+					.subscribe(moq_net::track::Subscription::default())
+					.await
+					.unwrap(),
+			);
+		}
+		let publish = |publisher: &mut ImagePublisher, t: u32| -> Vec<u32> {
+			publisher
+				.publish(&crate::codec::tests::test_pattern(32, 24, t))
+				.unwrap();
+			publisher
+				.tracks
+				.iter()
+				.map(|track| track.encoder.settings().bitrate)
+				.collect()
+		};
+
+		// No estimate yet: the configured bitrates.
+		assert_eq!(publish(&mut publisher, 0), [2_000_000, 300_000]);
+		// The smaller rendition takes its whole ceiling, and the full-size one the rest.
+		estimate.set(Some(Rate::from_bps(1_000_000))).unwrap();
+		assert_eq!(publish(&mut publisher, 1), [700_000, 300_000]);
+		// A raise waits for the ramp.
+		estimate.set(Some(Rate::from_bps(100_000_000))).unwrap();
+		assert_eq!(publish(&mut publisher, 2), [700_000, 300_000]);
+		// The configured bitrate is the new ceiling, and the estimate still applies below it.
+		estimate.set(Some(Rate::from_bps(800_000))).unwrap();
+		publisher.set_bitrate(600_000);
+		assert_eq!(publisher.configured_bitrate(), 600_000);
+		assert_eq!(publish(&mut publisher, 3), [500_000, 300_000]);
 	}
 }

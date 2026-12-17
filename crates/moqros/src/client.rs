@@ -116,6 +116,11 @@ impl Session {
 		}
 	}
 
+	/// Divides the connection's send-rate estimate among the tracks published over it.
+	pub(crate) fn allocator(&self) -> moq_net::bandwidth::Allocator {
+		self.connecting.allocator()
+	}
+
 	/// Resolves when the connection gives up for good.
 	pub async fn closed(&self) -> Result<()> {
 		self.connecting.clone().await.connection()?.closed().await.connection()

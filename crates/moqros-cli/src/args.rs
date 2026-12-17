@@ -118,6 +118,11 @@ pub struct EncoderArgs {
 	#[arg(long, default_value_t = moqros::EncoderSettings::default().bitrate)]
 	pub bitrate: u32,
 
+	/// Lower the video bitrate while the QUIC connection to the relay can't carry it, up to
+	/// `--bitrate` (and each rendition's own), and pause higher renditions in favour of lower ones.
+	#[arg(long)]
+	pub adaptive_bitrate: bool,
+
 	/// Expected maximum input frame rate of the video.
 	#[arg(long, default_value_t = moqros::EncoderSettings::default().max_fps)]
 	pub fps: f32,
@@ -156,6 +161,7 @@ impl EncoderArgs {
 			.with_max_fps(self.fps)
 			.with_keyframe_interval(Duration::from_millis(self.keyframe_interval_ms))
 			.with_hardware(self.hw)
+			.with_adaptive_bitrate(self.adaptive_bitrate)
 	}
 
 	/// The settings of every rendition.
@@ -254,6 +260,7 @@ mod tests {
 		assert_eq!(settings.bitrate, defaults.bitrate);
 		assert_eq!(settings.max_fps, defaults.max_fps);
 		assert_eq!(settings.keyframe_interval, defaults.keyframe_interval);
+		assert_eq!(settings.adaptive_bitrate, defaults.adaptive_bitrate);
 		assert_eq!(settings.codec, defaults.codec);
 		assert_eq!(settings.hardware, defaults.hardware);
 	}
