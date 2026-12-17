@@ -155,8 +155,8 @@ pub struct EncoderSettings {
 	/// Follows the send-rate estimate of QUIC's congestion controller, which a WebSocket
 	/// connection doesn't have. Drops apply at once, raises climb at 25% per second, and moves under
 	/// 5% are ignored. H.264 and hardware encoders restart with a keyframe on each change, so they
-	/// take raises at most once per keyframe interval. With
-	/// several renditions, a higher one stops while the bandwidth suits a lower one better.
+	/// take raises at most once per keyframe interval. With several renditions, a higher one stops
+	/// while the bandwidth suits a lower one better.
 	pub adaptive_bitrate: bool,
 }
 
