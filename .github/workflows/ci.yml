@@ -17,7 +17,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RELAY_VERSION: 0.22.3
+  RELAY_VERSION: 0.22.6
 
 jobs:
   # Whether anything but docs, the web viewer and other files the Rust build doesn't read changed.
