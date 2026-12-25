@@ -6,7 +6,7 @@ ARG ROS_DISTRO=jazzy
 # moq-relay from crates.io
 # ---------------------------------------------------------------------------
 FROM rust:1-bookworm AS relay-build
-ARG MOQ_RELAY_VERSION=0.22.3
+ARG MOQ_RELAY_VERSION=0.22.6
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install moq-relay --version ${MOQ_RELAY_VERSION} --locked --root /opt/moq
 

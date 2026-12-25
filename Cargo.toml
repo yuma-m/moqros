@@ -8,7 +8,7 @@ version = "0.9.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yuma-m/moqros"
-rust-version = "1.95"
+rust-version = "1.96"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
